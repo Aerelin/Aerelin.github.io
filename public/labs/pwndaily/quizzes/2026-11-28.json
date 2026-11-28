@@ -1,0 +1,137 @@
+{
+  "date": "2026-11-28",
+  "title": "Pwn 每日一练 · Day 011",
+  "topics": ["保护机制", "pwntools", "IDA逆向", "ROP链构造", "GOT/PLT", "栈迁移", "堆利用", "IO_FILE"],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "保护机制",
+      "question": "关于 RELRO（重定位只读）保护的三个等级对 GOT 表可写性的影响，下列说法正确的是？",
+      "options": [
+        "No RELRO 下 .got 只读、.got.plt 可写",
+        "Partial RELRO（gcc 默认）下 .got 只读、.got.plt 可写，因此仍可篡改 .got.plt 中的函数表项实现 GOT 劫持",
+        "Full RELRO 下 .got 与 .got.plt 均可写，只是延迟绑定被关闭",
+        "Full RELRO 下程序不存在 GOT 表，无法通过读 GOT 泄露 libc 地址"
+      ],
+      "answer": 1,
+      "explanation": "RELRO 三等级对 GOT 的控制：① No RELRO：.got 与 .got.plt 均可写，几乎无保护，最容易被 GOT 劫持。② Partial RELRO（gcc 默认）：.got（全局变量重定位）只读，.got.plt（函数重定位）可写——因为延迟绑定需要在首次调用时把真实地址回写 .got.plt，所以它必须可写，这也留下了篡改空间（格式化字符串任意写把 atoi@got 改为 system 即利用此点）。③ Full RELRO：加载时一次性完成所有重定位（BIND_NOW），.got 与 .got.plt 全部设为只读且常合并进同一个节，GOT 表项无法被篡改，但仍可被读取——表里仍存着 libc 函数真实地址，用 puts/write 读出即可泄露 libc，所以 Full RELRO 只防'写'不防'读'，ret2libc 依然可行。D 错误：Full RELRO 仍有 GOT 表，只是只读。判断等级可用 readelf -l 看 GNU_RELRO 段范围与 BIND_NOW 标志，或 GDB 直接向 .got.plt 写入测试。本题与 11-23 的'Full RELRO 不影响读 GOT'互补，系统梳理三等级的可写性规则。"
+    },
+    {
+      "id": "q2",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "pwntools 中，把一个 64 位整数打包为 8 字节小端字节串（用于在 payload 中写入地址）使用函数 ______；把接收到的 8 字节泄露地址还原为整数使用 ______；为使 p64/p32 与 shellcraft 按正确位数和架构工作，应在脚本开头设置 context.______ = 'amd64'（或 context(os='linux', arch='amd64')）。",
+      "answer": ["p64;u64;arch", "p64，u64，arch"],
+      "explanation": "p64(x) 等价于 struct.pack('<Q', x)，把整数按小端打包为 8 字节；p32(x) 打包 4 字节。u64(data) / u32(data) 反向解包。实战中泄露到的地址常不足 8 字节或末尾被换行截断，需先补齐再解包：u64(leak.ljust(8, b'\\x00'))，低位补零避免符号位扩展错误。context.arch 决定打包位数与 shellcode 生成架构：设为 'amd64' 后 p64 生效、shellcraft.amd64 可用；设为 'i386' 则用 p32、shellcraft.i386。若不设置，pwntools 按当前系统推断，远程题与本地位数不同时容易打错包，应显式设置；也可用 context.binary = ELF('./pwn') 一次性从二进制推断 arch/os/endian。前面试卷已考 flat（拼接）、log（日志），本题补全最基础的打包/解包与架构设置。"
+    },
+    {
+      "id": "q3",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "在 IDA Pro 中分析 CTF 二进制、寻找程序自带的后门函数（backdoor，如直接调用 system('/bin/sh') 的函数）时，下列操作顺序最高效合理的是？",
+      "options": [
+        "在反汇编视图中从头逐行阅读所有指令",
+        "打开字符串窗口（Shift+F12）搜索 '/bin/sh'、'/flag'、'cat' 等敏感字符串 → 对命中字符串按 X 查看交叉引用 → 跳转到引用处并用 F5 确认是否为 backdoor；若该函数在函数列表中交叉引用数为 0（孤立函数），更应重点怀疑",
+        "用 GDB 单步执行每条指令观察行为",
+        "在十六进制视图中逐字节比对内存内容"
+      ],
+      "answer": 1,
+      "explanation": "CTF 二进制常自带后门函数（直接 system('/bin/sh') 或读 flag），从字符串入手最高效：Shift+F12 打开字符串窗口搜 /bin/sh、/flag、sh、cat、flag 等关键词；对命中的敏感字符串按 X 查看交叉引用（xrefs to），跳转到引用它的函数；按 F5 反编译确认函数体是否直接 getshell。关键判断：若该函数在函数列表（Ctrl+F3 / Functions 窗口）中交叉引用数为 0——即没有任何地方调用它——极可能是命题人预留的 backdoor（正常函数都会被 main 或其他函数调用，backdoor 故意不被调用以隐藏）。定位到 backdoor 地址后，只需通过漏洞控制返回地址跳过去即可 getshell，无需泄露 libc 或构造复杂 ROP。本题在前面试卷已考 F5/X 等单键操作的基础上，组合成'定位 backdoor'这一完整逆向目标。"
+    },
+    {
+      "id": "q4",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "ROP链构造",
+      "question": "64 位 Linux 程序遵循 System V ABI 调用约定：函数的前 6 个整型/指针参数依次通过寄存器 ______、______、______、______、______、______ 传递（按顺序填写），第 7 个及之后的参数才压栈。这就是 64 位构造 ROP 链时必须寻找 pop rdi/rsi/rdx; ret 等 gadget 的根本原因——参数不在栈上，需要从栈 pop 到寄存器。",
+      "answer": ["rdi;rsi;rdx;rcx;r8;r9", "rdi，rsi，rdx，rcx，r8，r9"],
+      "explanation": "System V AMD64 ABI 规定前 6 个整型参数依次走 rdi、rsi、rdx、rcx、r8、r9（浮点参数走 xmm0~xmm5），第 7 个起才压栈（从右向左，与 32 位 cdecl 一致）。因此 64 位调用 write(1, got, 8) 需布置 rdi=1(fd)、rsi=got(buf)、rdx=8(count)，必须用 pop 寄存器 gadget 从栈加载。易错点：第 4 个参数是 rcx 不是 rdx；系统调用的调用号放 rax（与函数调用无关）。32 位 cdecl 则全部参数压栈，ROP 链直接按 [函数地址][返回地址][参数1][参数2]... 排列，无需 pop gadget——这是 32/64 位 ROP 构造的核心差异。11-21 考过 32 位 write 泄露的链结构，本题聚焦 64 位参数传递的寄存器约定。"
+    },
+    {
+      "id": "q5",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "GOT/PLT",
+      "question": "关于 pwntools ELF 对象的三个常用属性 elf.plt、elf.got、elf.symbols，下列说法错误的是？",
+      "options": [
+        "elf.plt['puts'] 返回 puts 的 PLT 跳板地址，ROP 链中要'调用'puts 时用它",
+        "elf.got['puts'] 返回 puts 的 GOT 表项地址，该地址运行时存放 puts 的真实 libc 地址，常用于泄露 libc 基址",
+        "elf.symbols['main'] 返回程序自身 main 函数的虚拟地址（符号地址簿，含函数与全局变量）",
+        "elf.plt、elf.got、elf.symbols 三者返回的是同一个地址，只是名称不同、可互换使用"
+      ],
+      "answer": 3,
+      "explanation": "三者含义与用途完全不同，不可互换：① elf.plt[name]：函数调用跳板地址（PLT 桩），ROP 链中要'调用'某 libc 函数时用，如 p64(elf.plt['puts']) 触发 puts 执行。② elf.got[name]：GOT 表项地址，该地址运行时存放函数真实地址，要'泄露'libc 时把它作为参数传给输出函数读出，如 p64(elf.got['puts']) 作为 puts 的参数。③ elf.symbols（即 elf.sym）：程序内所有符号的地址簿，含程序自定义函数（main/vuln）和全局变量，用于定位非导入符号，如泄露后返回 main 重新执行：p64(elf.sym['main'])。速记：plt 用于调用、got 用于泄露、symbols 用于查程序自身符号。PIE 开启时这些值是相对基址的偏移，需加上泄露到的程序基址才是运行时地址。11-26 考过用 readelf 命令行查 GOT 地址，本题考 pwntools 中三个属性的区别。"
+    },
+    {
+      "id": "q6",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "栈迁移",
+      "question": "关于栈迁移（stack pivoting）技术中 `leave; ret` 指令序列的作用，下列说法正确的是？",
+      "options": [
+        "leave 等价于 mov rsp, rbp; pop rbp，即把 rsp 移到当前 rbp 指向位置再弹出新 rbp；ret 弹出栈顶到 rip。若攻击者控制了 saved rbp 的值，就能在 leave;ret 执行后把 rsp 迁移到 rbp 指向的任意可控区域（如 .bss）",
+        "leave 会清空栈上所有数据，使已布置的 ROP 链失效",
+        "ret 指令会把 rbp 恢复为函数调用前的原值",
+        "栈迁移只能在 Canary 关闭时使用，Canary 开启时完全无法做栈迁移"
+      ],
+      "answer": 0,
+      "explanation": "leave 展开为 `mov rsp, rbp; pop rbp`：先把栈指针 rsp 移到当前 rbp 所指位置，再从该处弹出 8 字节到 rbp（rsp 同步前进 8 字节）；随后 ret 从栈顶弹出 8 字节到 rip。若攻击者通过栈溢出把 saved rbp 覆盖为某可控可写区地址（如 .bss），并把返回地址覆盖为一个 leave;ret gadget，则执行流为：函数自带 leave 恢复 rbp=.bss 地址 → 函数 ret 跳到攻击者布置的 leave;ret → 第二次 leave 把 rsp 重设为 .bss → ret 从 .bss 上取指令 → 执行预先布置在 .bss 的二阶段 ROP 链。用途：溢出长度不足以放下完整 ROP 链时，先把长链写进空间充足的 .bss，再用一次 leave;ret 把执行栈迁移过去。B 错误：leave 只移动指针不清空数据；C 错误：ret 改 rip 不改 rbp；D 错误：Canary 开启时只要正确泄露/爆破并填回 Canary，仍可做栈迁移。栈迁移是前面试卷尚未涉及的新主题。"
+    },
+    {
+      "id": "q7",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "ROP链构造",
+      "question": "64 位程序中找不到 `pop rdx; ret` 等关键 gadget、无法直接布置函数第 3 个参数时，常利用 `__libc_csu_init` 中的通用 gadget（ret2csu）。关于 ret2csu，下列说法错误的是？",
+      "options": [
+        "__libc_csu_init 是程序启动时初始化 libc 的函数，几乎每个动态链接程序都存在，其内部两段 gadget 可被复用",
+        "第一段 gadget 可从栈上弹出 rbx/rbp/r12/r13/r14/r15，第二段 gadget 可把 r12/r13/r14 搬运到 rdi/rsi/rdx，然后 call [r15 + rbx*8]",
+        "利用 ret2csu 可以向任意函数传递前三个参数（rdi/rsi/rdx），无需程序内存在对应的 pop 寄存器 gadget",
+        "ret2csu 只能调用 libc 函数，不能调用程序自身的函数"
+      ],
+      "answer": 3,
+      "explanation": "ret2csu 复用 __libc_csu_init（几乎每个动态链接程序都有，链接自 libc 启动代码）内部的两段通用 gadget：csu1 段 `pop rbx; pop rbp; pop r12; pop r13; pop r14; pop r15; ret` 从栈加载六个寄存器；csu2 段把 r12/r13/r14 搬到 rdi/rsi/rdx（具体方向依版本，常见 mov rdx,r14; mov rsi,r13; mov edi,r12d），随后 `call [r15 + rbx*8]`。通过在栈上布置 r12/r13/r14 的值即可控制函数前三个参数，无需对应的 pop gadget。D 错误：call [r15+rbx*8] 调用的是 r15+rbx*8 处存放的函数指针，该指针可以指向 libc 函数（通过 GOT 表项）也可以指向程序自身函数地址，只要把目标地址放进该内存即可。两个关键易错点：① rbx 必须设 0、rbp 必须设 1，使 csu2 末尾的循环比较（cmp rbp, rbx+1）不成立，才能干净返回而不进入循环反复调用；② csu2 的 call 执行完后若走到末尾 ret，会再次 pop 六个寄存器 + ret，栈上必须预留 7 个 qword 占位，否则后续返回地址会被当成寄存器弹出。ret2csu 是缺 pop rdx;ret 时的标准替代，属本题新主题。"
+    },
+    {
+      "id": "q8",
+      "type": "fill",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "利用 fastbin attack（篡改 fastbin 链表中某 chunk 的 fd 指针，使后续 malloc 返回任意地址）时，为通过 glibc 的 size 校验，目标地址附近必须存在一个值落在对应 fastbin 大小范围内的合法 size 字段：64 位下 fastbin 最大处理的用户请求大小为 ______（十六进制），且 chunk size 必须是 ______ 字节的倍数。正因校验严格，实战中常把目标选在 libc 中某段字节恰好可充当合法 size 的位置（如 __malloc_hook 附近 0x7f 开头的地址字节），而非任意地址。",
+      "answer": ["0x80;16", "0x80，16"],
+      "explanation": "64 位 glibc 默认 MAX_FAST_SIZE 为 0x80（用户请求大小），即 fastbin 只管理请求 ≤0x80 的 chunk（对应内部 chunk size ≤0x90，含 0x10 头部与 PREV_INUSE 位）；chunk size 必须 16 字节对齐（SIZE_ALIGNMENT，64 位为 16）。malloc 从 fastbin 取块时会校验取出 chunk 的 size 字段是否落在该 fastbin 大小类范围内，不满足则报 malloc_printerr 或返回 NULL。因此 fastbin attack 不能任意指定目标——目标地址 ±0x10 范围内必须有一个合法 size 值。__malloc_hook（glibc <2.34）附近内存常含 0x7f 字节（libc 地址高位），可凑出落在 fastbin 范围的 size，是经典目标；2.34+ 移除 hook 后需改用其他目标或 FSOP。这与 tcache poisoning 的关键区别：tcache 早期取块无 size 校验、可任意分配，fastbin 始终有 size 校验。11-21 考过 safe-linking 下 tcache 的异或泄露，本题聚焦 fastbin attack 特有的 size 约束。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "IO_FILE",
+      "question": "glibc 2.34 移除了 __malloc_hook 与 __free_hook，传统'tcache poisoning 写 hook getshell'路线失效。请简述 glibc 2.34+ 环境下如何用 IO_FILE（FSOP）getshell：House of Apple 2 的基本思路是什么？为什么选择 _IO_wfile_jumps 作为 vtable 基址？需要满足哪些关键条件？",
+      "answer": "背景：glibc 2.34 移除 __malloc_hook / __free_hook 后，堆题无法再覆盖 hook 直接 getshell，FSOP（File Stream Oriented Programming）成为主流替代——通过伪造 _IO_FILE 结构体并触发 abort/exit，让 glibc 的 _IO_cleanup 遍历全局链表 _IO_list_all 时调用攻击者控制的 vtable 函数。\n\nHouse of Apple 2（适用于 glibc 2.34+/2.35+）的基本思路：\n1. 利用堆漏洞（tcache poisoning、任意写等）在可写内存（堆）伪造一个 _IO_FILE_plus 结构体，并把它链入全局 _IO_list_all（常通过 unsorted bin attack 改写某 chunk 的 bk，使 malloc 从 unsorted bin 取块时把伪造 FILE 挂到链表头）。\n2. 伪造 FILE 的 vtable 指针：glibc 2.24+ 的 _IO_vtable_check 要求 vtable 必须落在合法 vtable 段 [__start___libc_IO_vtables, __stop___libc_IO_vtables] 内，不能指向堆。House of Apple 2 选择 libc 自带的 _IO_wfile_jumps 作为 vtable 基址，并加上一个偏移（如 +0xa0，依小版本变化），使 vtable 中 __overflow 槽位恰好指向 _IO_wfile_overflow——这是合法 vtable 段内的地址，能通过校验。\n3. 布置触发条件：_IO_wfile_overflow 内部会检查 _flags 等字段，当伪造 FILE 的相关字段指向 'echo <命令>' 字符串时，恰好满足其 flags 判断条件，从而走到执行命令的路径 getshell。\n4. 触发 abort：故意让某次 malloc 报错（申请超大块、或触发 double free 检测等），glibc 调用 abort → _IO_cleanup → 遍历 _IO_list_all → 对伪造 FILE 调用其 vtable __overflow（即 _IO_wfile_overflow）→ 执行预设命令。\n\n关键条件：\n- vtable 指针必须指向合法 vtable 段内（借 _IO_wfile_jumps + 偏移满足），偏移依 glibc 小版本变化，需用 GDB 或脚本动态确定。\n- 伪造 FILE 的 _flags 等字段需满足 _IO_wfile_overflow 的内部检查；用 'echo ' 前缀是满足条件的已知技巧。\n- 命令长度受限（通常 ≤13 字节左右），常配合 echo 写文件，或先拿到简单执行能力再运行更长命令。\n- 必须把伪造 FILE 成功链入 _IO_list_all 并触发 abort。",
+      "explanation": "House of Apple 系列是 2.34+ 移除 hook 后 FSOP 的延续，核心是借道合法 vtable（_IO_wfile_jumps）绕过 _IO_vtable_check，让 glibc 自身的 IO 刷新逻辑替攻击者执行命令。与 House of Orange（2.23/2.24，用 _IO_str_jumps、当时尚无 vtable 校验）相比，HOA2 面对更严格的 vtable 校验，必须精确计算 vtable 偏移并满足 _IO_wfile_overflow 的 flags 条件。11-26 考过 FSOP 的通用原理（为什么会遍历 + vtable 校验的本质限制），本题在其基础上落地到 2.34+ 无 hook 环境的具体技巧：_IO_wfile_jumps + 偏移的选择、echo 前缀满足条件、命令长度限制——三者缺一不可，是现代堆题 getshell 的关键知识。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "ROP链构造",
+      "question": "某 64 位程序（NX 开启，PIE 未开，已泄露 libc 基址 libc_base）存在栈溢出，想调用 write(1, target, 8) 泄露更多信息，但程序内找不到 pop rdx; ret 和 pop rsi; ret，只有 pop rdi; ret。该程序是动态链接的，存在 __libc_csu_init。请说明如何用 ret2csu 构造调用 write(1, target, 8) 的 ROP 链，给出关键链结构（注明每个栈槽放什么值），并指出 rbx/rbp 必须满足的条件及原因。",
+      "answer": "ret2csu 复用 __libc_csu_init 中的两段通用 gadget（设 csu1 为 pop 段、csu2 为调用段）：\n  csu1: pop rbx; pop rbp; pop r12; pop r13; pop r14; pop r15; ret\n  csu2: mov rdx, r14; mov rsi, r13; mov edi, r12d; call [r15 + rbx*8]; ...（末尾有循环比较后 ret）\n（csu2 的具体寄存器搬运方向需用 ROPgadget 反汇编确认，不同版本可能是 r15→rdi 等，但思路一致。）\n\n构造目标：write(rdi=1, rsi=target, rdx=8)，对应 r12=1、r13=target、r14=8，call 的目标函数指针放在 r15 指向处（取 write@got，因为那里存着 write 的真实运行时地址）。\n\nROP 链结构（紧接在溢出 padding 之后）：\n  payload += p64(csu1)            # 进入 pop 段\n  payload += p64(0)               # rbx = 0  → 使 [r15 + rbx*8] = [r15]\n  payload += p64(1)               # rbp = 1  → 使循环比较 rbp == rbx+1 成立，干净跳出\n  payload += p64(1)               # r12 → edi = 1  (fd = stdout)\n  payload += p64(target)          # r13 → rsi = target (要泄露的地址)\n  payload += p64(8)               # r14 → rdx = 8 (输出字节数)\n  payload += p64(write_got)       # r15 → call [r15 + rbx*8] = call [write_got] = write\n  payload += p64(csu2)            # 进入搬运 + call 段\n  payload += p64(0) * 7           # 占位：csu2 的 call 返回后若走到末尾 ret，会再次 pop 6 个寄存器 + ret，需预留 7 个 qword，否则后续返回地址会被当成 rbx 弹出\n  payload += p64(main_addr)       # 最终返回 main，发送第二阶段 payload\n\nrbx / rbp 必须满足的条件：rbx = 0，rbp = 1。\n原因：csu2 末尾存在类似 `add rbx, 1; cmp rbp, rbx; jne csu2`（或 `cmp rbp, rbx+1`）的循环逻辑——libc 用它遍历初始化函数指针表。设 rbx=0、rbp=1，则 rbx+1 == rbp，比较相等，不跳转，执行流继续落到 csu2 之后的 ret，干净返回。若设错（如 rbp=0），比较不成立会跳回 csu2 反复 call，导致崩溃或死循环。\n\n关键要点：\n- r15 应指向'存放目标函数指针的内存'，通常用 write_got（GOT 表项里存着 write 真实地址）；要调用程序自身函数时，把该函数地址写入某可写内存再让 r15 指向它。\n- csu2 末尾的 7 qword 占位是 ret2csu 最易漏的点：call 指令会压入返回地址，返回后若执行到 csu2 的 ret，它期望栈上接着是 6 个 pop 值 + 1 个返回地址，共 7 个 qword，必须预先填好（值可任意，填 0 即可）。\n- 注意 16 字节栈对齐：call write 前 rsp%16 应为 8，否则 write 内部 movaps 崩溃，必要时在 csu2 前插一个 ret gadget 微调。\n- 调用结束返回 main 后即可发送第二阶段 payload（如 ret2libc getshell）。\n- 若 csu2 搬运方向与上述相反（如 r15→rdi、r12→call 目标），只需把对应值换到相应栈槽，整体结构不变。",
+      "explanation": "ret2csu 是 64 位 ROP 中'缺关键 pop gadget'时的标准解法，借几乎必然存在的 __libc_csu_init 一次性布置 rdi/rsi/rdx 三参数。核心是 csu1（pop 六寄存器）与 csu2（搬运 + call）的配合，以及两个易错点：① rbx=0、rbp=1 使末尾循环比较不成立而干净返回；② csu2 call 返回后会再次 pop 6 个寄存器 + ret，栈上必须预留 7 个 qword 占位，否则返回地址被吃掉。掌握后可在找不到 pop rdx/rsi 时调用任意函数，是 64 位 ROP 的必备技能。本题是 11-21 32 位 write 泄露链、11-26 SROP 的互补：当 gadget 不足又不想走 SROP 时，ret2csu 是调用任意 libc 函数的可靠路径。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "栈迁移",
+      "question": "某 64 位程序存在栈溢出 read(0, buf, 0x30)，buf 距 saved rbp 仅 0x10，溢出后只能控制 saved rbp 与返回地址，长度不足以放下完整 ret2libc 链。程序有可写的 .bss 段（bss_buf，PIE 未开故地址固定），且存在 leave; ret gadget；还可通过程序的正常输入功能向 bss_buf 写入较长数据。已泄露 libc 基址 libc_base。请说明如何用栈迁移完成 getshell：Stage 1 和 Stage 2 分别做什么？给出关键内存布局与 payload 结构，并解释为什么需要两次 leave。",
+      "answer": "核心思路：溢出空间不够放完整 ROP 链，但能控制 saved rbp 和返回地址。利用 leave 指令（mov rsp, rbp; pop rbp）把执行栈迁移到空间充足的 .bss，在 .bss 上预先布置完整的二阶段 ret2libc 链。\n\nStage 1：把二阶段 ROP 链写入 bss_buf（通过程序正常输入功能向 bss_buf 写数据）。leave;ret 执行后从 bss_buf 取指的布局如下（注意第一个 qword 会被 pop rbp 消耗）：\n  [bss_buf]      = p64(0)              // 被第二次 leave 的 pop rbp 弹出，任意值（不参与执行）\n  [bss_buf + 8]  = p64(pop_rdi_ret)    // 第二次 ret 弹出到 rip → 二阶段第一条 gadget\n  [bss_buf + 16] = p64(binsh_addr)     // pop rdi 弹出 → rdi = '/bin/sh'\n  [bss_buf + 24] = p64(ret_gadget)     // 16 字节栈对齐，避免 system 内 movaps 崩溃\n  [bss_buf + 32] = p64(system_addr)    // → system('/bin/sh') getshell\n其中 binsh_addr = libc_base + next(libc.search(b'/bin/sh'))，system_addr = libc_base + libc.sym['system']。\n\nStage 2：触发栈溢出，仅覆盖 saved rbp 与返回地址（payload 很短）：\n  offset = 0x10                       // buf 到 saved rbp 的距离\n  payload = b'A' * offset\n  payload += p64(bss_buf)             // saved rbp = bss_buf：函数自带 leave 恢复 rbp 为此值\n  payload += p64(leave_ret)           // 返回地址 = leave;ret：第二次 leave 把 rsp 迁到 bss_buf\n  io.send(payload)\n\n执行流：\n  函数 epilogue 的 leave → rbp = bss_buf（我们写入的值），rsp 仍在原栈返回地址之后\n  函数 ret → rip = leave_ret（攻击者布置的第二次 leave;ret）\n  第二次 leave → mov rsp, rbp 即 rsp = bss_buf；pop rbp → 弹出 [bss_buf]=0，rsp = bss_buf + 8\n  第二次 ret → rip = [bss_buf + 8] = pop_rdi;ret，rsp = bss_buf + 16\n  pop rdi → rdi = [bss_buf + 16] = binsh_addr，rsp = bss_buf + 24\n  ret → rip = [bss_buf + 24] = ret（对齐），rsp = bss_buf + 32\n  ret → rip = [bss_buf + 32] = system_addr → system('/bin/sh') getshell\n\n为什么需要两次 leave：\n  函数 epilogue 自带的 leave 只负责恢复 rbp（把 saved rbp 弹到 rbp，此时 rbp = bss_buf），但 rsp 仍停在原栈上、指向返回地址之后；只有让返回地址再指向一个 leave;ret，第二次 leave 才会用新的 rbp（= bss_buf）执行 mov rsp, rbp，把 rsp 真正改写到 .bss，完成栈迁移。所以'saved rbp 写目标地址 + 返回地址写 leave;ret'缺一不可。\n\n关键要点：\n1. bss_buf 处第一个 qword 被 pop rbp 消耗，二阶段链实际从 bss_buf + 8 开始取指，布置时务必留好这个 +8 偏移。\n2. 若 system 崩溃，在 GDB 中于 system 入口检查 rsp%16 是否为 8，不满足则在 [bss_buf+24] 处增删一个 ret gadget 微调对齐。\n3. 若 PIE 开启，bss_buf、leave_ret、pop_rdi_ret、ret 等地址都需加上泄露的程序基址。\n4. 验证方法：迁移后用 GDB si 单步，观察 rip 是否依次落在 pop_rdi_ret、ret、system_addr；或直接看是否弹出 shell。\n5. 若程序没有向 bss 写长数据的途径，可在 Stage 2 之前先用一小段 ROP 调用 read(0, bss_buf, len) 把二阶段链读入，再做迁移——本质相同。",
+      "explanation": "栈迁移解决'溢出空间不够放 ROP 链'的核心矛盾：把长链搬到空间充足的 .bss，用一次 leave;ret 让 CPU 把 .bss 当作栈来执行。理解关键在于两次 leave 的分工——函数自带 leave 只恢复 rbp 到目标地址，攻击者控制的返回地址所指的第二次 leave 才用新 rbp 重设 rsp，真正完成迁移。布置二阶段链时必须从 bss_buf+8 开始（第一个 qword 被 pop rbp 吃掉），这是最常见的布局错误。本题是栈迁移主题的完整实战，与 11-25 的 ret2mprotect（改页权限执行 shellcode）、11-26 的 SROP（gadget 极少时 getshell）互补：当溢出长度受限但有可写 .bss 时，栈迁移是把短溢出扩展为任意长 ROP 链的标准手法。"
+    }
+  ]
+}
