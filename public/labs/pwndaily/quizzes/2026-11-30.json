@@ -1,0 +1,137 @@
+{
+  "date": "2026-11-30",
+  "title": "Pwn 每日一练 · Day 013",
+  "topics": ["保护机制", "pwntools", "IDA逆向", "格式化字符串", "libc地址泄露", "堆利用", "one_gadget", "ROP链构造", "内核利用基础", "shellcode"],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "保护机制",
+      "question": "关于栈 Canary（栈金丝雀）的生成与校验机制，下列说法正确的是？",
+      "options": [
+        "Canary 是在编译期由编译器生成的常量，每次运行都相同",
+        "Canary 在进程启动时由 libc 生成随机值，存放在 TLS（线程局部存储，x86-64 下通过 fs/gs 段寄存器访问）；函数 prologue 把它拷贝到栈帧 [rbp-0x8]，epilogue 校验是否被改动，改动则调用 __stack_chk_fail 终止进程",
+        "Canary 存放在栈顶固定位置，攻击者无法覆盖到",
+        "64 位 Canary 的最低字节固定为 0x00 是为了内存对齐，与字符串函数无关"
+      ],
+      "answer": 1,
+      "explanation": "Canary 在进程启动（或线程创建）时由 __libc_start_main 生成随机值，存于 TLS；x86-64 下通过 fs 段（或 gs，依 ABI）访问，函数 prologue 用 `mov rax, fs:0x28` 取出存入 [rbp-0x8]，epilogue 比对，不一致则调用 __stack_chk_fail → 输出 'stack smashing detected' 并 abort。A 错：每次运行随机；C 错：Canary 在栈帧内、正处于溢出路径上，可被覆盖（所以要先泄露/爆破再填回）；D 错：最低字节 0x00 是为了让 strcpy/gets 等字符串函数遇 0 停止，无法顺带把 Canary 一起覆盖掉，不是对齐。本题与 11-24（覆盖后报错现象）、11-26（逐字节爆破）互补：那两题考利用手法，本题考 Canary 的生成/存储/校验机制——理解机制才能解释为何能爆破、为何最低字节固定为 0。"
+    },
+    {
+      "id": "q2",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "pwntools 本地调试时，启动程序后用 ______ 函数附加 GDB 进行动态调试（可传入 gdbscript 自动下断点并运行）；为了让 GDB 在新终端窗口弹出而非阻塞当前终端，需在脚本开头设置 context.______ 为启动终端的命令列表，tmux 水平分屏可设为 ['tmux', 'splitw', '-h']。",
+      "answer": ["gdb.attach;terminal", "gdb.attach，terminal"],
+      "explanation": "`gdb.attach(io, gdbscript='b *0x401234\\nc')` 在 process 启动后附加 GDB 并自动执行 gdbscript（下断点、continue 等），是本地单步跟踪 ROP 链/堆布局的标配。`context.terminal` 指定弹出 GDB 的终端命令：tmux 用 ['tmux','splitw','-h']（水平分屏），Gnome Terminal 用 ['gnome-terminal','-e']，Windows 下通常在 WSL 里用 tmux 或直接手动 gdb；未设置时 pwntools 回退到默认 x-terminal-emulator。调试结束 detach 即可分离，程序继续运行。这与 11-25（process/remote/interactive 连接入口）、11-24（GDB 原生 attach 命令）互补：本题聚焦 pwntools 脚本侧的 gdb.attach 与 context.terminal 配置，是把 pwntools 与 GDB 联动调试的关键设置。"
+    },
+    {
+      "id": "q3",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "在 IDA Pro 中分析 CTF 二进制时，想把某条指令（如一个条件跳转或调用 exit 的指令）改为 NOP 或其他指令，以本地验证绕过校验的思路，应使用的功能是？",
+      "options": [
+        "只能在 GDB 运行时改内存，IDA 无法修改指令",
+        "Edit → Patch program → Assemble（汇编修改）或 Change byte（字节修改），改完需 Edit → Patch program → Apply patches to input file 写回原文件（或另存备份）",
+        "直接在反汇编视图双击指令即可修改并同步到二进制",
+        "用 F5 反编译后直接编辑伪代码就能自动同步修改二进制"
+      ],
+      "answer": 1,
+      "explanation": "IDA 支持对二进制打补丁：Edit → Patch program → Assemble 可输入汇编指令替换原指令（如把 `je` 改成 `jmp` 或 `nop`），Change byte 可直接改原始字节；改完后只更新 IDA 数据库，原文件不变，需 Apply patches to input file 才写回磁盘（会提示备份原文件）。典型用途：① NOP 掉某个校验/检查分支验证绕过思路；② 把条件跳转改成无条件跳转走通某条路径；③ 本地调试时去掉反调试逻辑。A 错：IDA 可以静态 patch；C/D 错：双击和改伪代码都不会修改原二进制。注意 patch 只影响本地副本，远程题目不能直接 patch，但可用来本地验证分析思路。本题与前面 IDA 热键题（C/U/A/G/N/X/F5/Tab/Shift+F12 等）互补：那些是'分析/查看'操作，本题是'修改'操作，是验证漏洞利用思路的实用手段。"
+    },
+    {
+      "id": "q4",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "格式化字符串",
+      "question": "利用格式化字符串漏洞时，必须先确定用户输入（格式化字符串本身）落在栈上的第几个参数位置（偏移 offset）。常用方法是发送测试串 'AAAA' + 若干 %p，观察输出中出现 ______（32 位十六进制）的位置即为偏移；确定偏移后，读取第 N 个参数的值用格式说明符 ______，向第 N 个参数指向的地址写 1 字节用 ______。",
+      "answer": ["0x41414141;%N$p;%N$hhn", "0x41414141，%N$p，%N$hhn"],
+      "explanation": "格式化字符串漏洞（如 printf(buf)）中，printf 把栈上数据依次当作参数解释。发 'AAAA' + 若干 '%p.'，当输出出现 0x41414141（'AAAA' 的 ASCII）时，说明第几个 %p 正好取到了输入串起始，那个序号就是 offset。之后用 %N$p 直接读第 N 个参数值、%N$hhn 向第 N 个参数指向的地址写 1 字节、%N$s 读第 N 个参数指向的字符串。注意 64 位下前 6 个整型参数走寄存器（rdi/rsi/rdx/rcx/r8/r9），第 7 个起才在栈上，所以 offset 通常 ≥6；且 64 位输入串若含地址（最高字节 0x00），地址要放在格式化控制串之后避免截断（与 11-24 的 %N$s 任意读、11-23 的 %hhn 写 GOT 呼应）。本题聚焦'如何确定 offset'这一格式化字符串利用的第一步，与前面已考的任意读/写/泄露 Canary 互补。"
+    },
+    {
+      "id": "q5",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "libc地址泄露",
+      "question": "用 puts/write 泄露某函数（如 puts）的 GOT 表项以获取 libc 地址时，为什么必须确保该函数在泄露前已经被调用过至少一次？",
+      "options": [
+        "因为未调用过的函数其 GOT 表项还未被延迟绑定填充，存放的仍是 PLT 解析桩地址（指向 PLT 内部），泄露出来不是 libc 真实地址",
+        "因为未调用过的函数其 GOT 表项为 0，读取会段错误",
+        "因为只有调用过的函数地址才会出现在栈上",
+        "没有这个要求，任意 GOT 表项都能直接泄露到有效的 libc 地址"
+      ],
+      "answer": 0,
+      "explanation": "Partial RELRO 默认开启延迟绑定（lazy binding）：函数第一次被调用前，其 GOT 表项指向 PLT 内部的解析桩（push 重定位索引；jmp dl_runtime_resolve），而非 libc 真实地址——此时泄露该 GOT 得到的是程序 PLT 内地址，不能用来计算 libc 基址。只有调用过一次后，dl_runtime_resolve 才把真实地址写回 GOT，泄露才有效。因此泄露对象要选'程序运行到溢出点前必定已调用过'的函数（puts/printf 常被菜单打印调用过）；若选了一个从未调用的函数，需先在 ROP 链里调用一次它再泄露。Full RELRO（BIND_NOW）下加载时已全部绑定，无此问题。这是两阶段 ret2libc（11-29）选泄露对象时的关键细节，本题单独点出 lazy binding 时机对泄露有效性的影响。"
+    },
+    {
+      "id": "q6",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "请说明 unsorted bin attack 的原理：它如何实现向任意地址写一个值？写入的值是什么？通常用来做什么？与 large bin attack（11-29 考过）的写入值有何不同？给出关键步骤。",
+      "answer": "unsorted bin attack 原理：当 chunk 从 unsorted bin 中被取出（malloc）时，glibc 执行链表摘除操作，其中有一步可被利用（简化伪代码，victim 是被取的 chunk，bck = victim->bk）：\n  unsorted_chunks(av)->bk = bck;\n  bck->fd = unsorted_chunks(av);   // 关键写入：把 main_arena 地址写到 bck+0x10 处\n若攻击者通过 UAF 或堆溢出篡改了 unsorted bin 中某 chunk 的 bk 指针，使其指向目标地址 target，则 malloc 取该 chunk 时会执行 bk->fd = ...，把 unsorted bin 链表头（&main_arena.bins，一个 libc 地址）写到 target+0x10 处——实现向任意地址写一个 libc 地址。\n\n写入的值：是 libc 中的地址（&main_arena.bins 附近，即 unsorted bin 链表头节点地址），不是任意值，也不是堆地址。\n\n与 large bin attack（11-29）的区别：\n- unsorted bin attack 写入的是 **libc 地址**（main_arena 相关）。\n- large bin attack 写入的是 **victim chunk 自身的堆地址**。\n两者都提供'任意地址写一个地址'的原语，但写入值不同，适用目标不同，常搭配使用。\n\n通常用途：\n- 经典用法是改写 global_max_fast（把它写成一个很大的值，使后续所有 free 的 chunk 都按 fastbin 处理），配合其他漏洞；现代 glibc 中 global_max_fast 利用受限。\n- 现代更多作为 FSOP 的前置：把一个 libc 地址写到 _IO_list_all 附近，或配合 stdout 泄露/HOA 系列布置伪造 FILE 的指针。在 2.34 移除 hook 后，它是把 libc 指针布置到目标位置的基础原语之一。\n\n关键步骤：\n1. 让某 chunk 进入 unsorted bin：先填满对应大小类的 tcache（连续 free 7 个），再 free 该 chunk 使其落入 unsorted bin；或直接 free 一个超过 tcache/fastbin 范围的大 chunk。\n2. 利用 UAF/堆溢出修改该 unsorted chunk 的 bk = target - 0x10（使写入落到 target）。\n3. malloc 取走该 chunk → 触发 bk->fd 写入 → main_arena 地址写到 target。\n4. 注意 glibc 会校验 unsorted bin 链表完整性（要求 victim->bk->fd == victim 等），因此 target-0x10 处必须恰好能通过校验——实战中常选 libc 全局结构（如 _IO_list_all、_IO_2_1_stderr_ 附近），其字段天然可充当合法的 fd。\n\n关键要点：写入值是 libc 地址而非任意值，故不能直接写 system getshell，而是作为'布置 libc 指针'的原语，配合 FSOP 或其他技术；与 large bin attack 的核心区别就是写入值（libc 地址 vs 堆地址）。",
+      "explanation": "unsorted bin attack 利用 malloc 从 unsorted bin 取块时的链表摘除写（bck->fd = unsorted_chunks(av)），通过篡改 bk 把 main_arena（libc 地址）写到目标位置。它与 large bin attack 是兄弟技术：都提供'任意地址写一个地址'原语，但 unsorted bin 写 libc 地址、large bin 写堆地址，适用目标互补。11-29 考了 large bin attack 的写入值与 FSOP 衔接，本题补全 unsorted bin attack，两者一起构成现代无 hook 环境下布置指针的两大基础原语；11-23 考过 unlink（任意值写），三者对比记忆：unlink 写任意值、unsorted bin 写 libc 地址、large bin 写堆地址。"
+    },
+    {
+      "id": "q7",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "one_gadget",
+      "question": "泄露 libc 后用 one_gadget getshell，但所有候选的约束（如 [rsp+0x70]==NULL、rsi==NULL、rax==NULL）在当前调用上下文都不满足。请说明如何在跳转 one_gadget 之前用一小段 ROP 预先布置寄存器或栈，使约束得到满足、one_gadget 能成功执行。举例说明。",
+      "answer": "one_gadget 的约束本质是'在跳转到该 gadget 的瞬间，某些寄存器或某栈偏移处必须为特定值（通常是 NULL 或指向 /bin/sh）'。若当前上下文不满足，可在 ROP 链中、跳转 one_gadget 之前插入一段 ROP 把这些条件布置好，再跳过去。\n\n常见约束与布置方法：\n1. 约束 rax==NULL：链中加 `pop rax; ret` + p64(0)，把 rax 清零后再跳 one_gadget。\n2. 约束 rdi==NULL 或 rdi 指向 '/bin/sh'：加 `pop rdi; ret`，要 rdi=0 就填 0；部分 one_gadget 要求 rdi 指向 '/bin/sh'，则填 libc 中 '/bin/sh' 的地址（libc_base + next(libc.search(b'/bin/sh'))）。\n3. 约束 rsi==NULL / rdx==NULL：加 `pop rsi; ret`+0、`pop rdx; ret`+0。若缺这些 gadget，可用 ret2csu（11-28）把 r12/r13/r14 搬到 rdi/rsi/rdx。\n4. 约束 [rsp+0x70]==NULL（或某栈偏移为 0）：one_gadget 执行时其当前 rsp 往上 0x70 字节处必须为 0。因为 ROP 链本身就在栈上，只要算出跳转 one_gadget 时 rsp 指向链中哪个位置，确保 rsp+0x70 落在你填 0 的区域即可——在 ROP 链对应偏移处填 p64(0)。若不好控制，可用 leave;ret 做栈迁移，把 rsp 迁到一块预先填好 0 的 .bss 再跳 one_gadget。\n5. 约束 [rsp+0x40]==NULL && [rsp+0x70]==NULL：同理，在链中对应两个偏移处都填 0。\n\n示例（约束为 rax==NULL 且 [rsp+0x70]==NULL）：\n```python\npayload = b'A' * offset\npayload += p64(pop_rax_ret) + p64(0)     # rax = 0\n# 此时 rsp 指向后续内容，需保证 rsp+0x70 处为 0：\npayload += p64(0) * N                      # 占位，并保证 [rsp+0x70]==0\npayload += p64(one_gadget_addr)            # 跳 one_gadget\n```\n\n关键要点：\n- 先在 GDB 中于 one_gadget 入口下断，用 `i r` 看寄存器、`x/gx $rsp+0x70` 看对应栈位置，确认到底是哪个约束失败。\n- 能满足哪个候选就用哪个；若布置 ROP 后仍无法满足所有候选，退回标准 ret2libc（system + '/bin/sh'，见 11-29）。\n- 布置 ROP 时注意 16 字节栈对齐（11-23）：跳转 one_gadget 前 rsp%16 应为 8，必要时插一个 ret gadget 微调，否则约束满足了却因对齐崩溃。\n- 跳转成功后 execve 不会返回；失败通常 SIGSEGV，在 GDB 中看崩在哪条指令可反推哪个约束没满足。",
+      "explanation": "one_gadget 不是'泄露就能用'，约束是实战关键（11-26 考过如何验证约束是否满足）。本题更进一步：约束不满足时如何主动构造条件——核心是把 one_gadget 的约束拆解为'寄存器值'或'某栈偏移值'，在跳转前用 ROP（pop 寄存器清零 / 控制栈内容 / 栈迁移到预填 0 的内存）布置好。这是 one_gadget 从'能用'到'必成'的进阶技巧。与 11-29 的 system 路线互补：当 one_gadget 约束可通过一小段 ROP 满足时，链更短更稳定；否则用 system 更可靠。"
+    },
+    {
+      "id": "q8",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "ROP链构造",
+      "question": "关于 32 位与 64 位 Linux 程序 ROP 链构造的差异，下列说法正确的是？",
+      "options": [
+        "32 位 cdecl 约定参数全部压栈（从右往左），ROP 链结构为 [函数地址][返回地址][参数1][参数2]...，无需 pop 寄存器 gadget；64 位 System V 前 6 个参数走 rdi/rsi/rdx/rcx/r8/r9 寄存器，必须用 pop 寄存器 gadget 传参",
+        "32 位和 64 位的 ROP 链结构完全相同，都是 [函数地址][返回地址][参数...] 直接排列",
+        "32 位也需要 pop rdi/rsi/rdx 来传参",
+        "64 位调用约定是参数从右往左全部压栈"
+      ],
+      "answer": 0,
+      "explanation": "32 位 cdecl：所有参数压栈（从右往左压，调用者平衡栈），构造 ROP 链时直接按 [func_addr][ret_addr][arg1][arg2][arg3] 排列（arg1 最靠近 ret_addr），不需要任何 pop 寄存器 gadget——只要能覆盖返回地址就能调用任意函数加任意参数，所以 32 位 ROP 远比 64 位简单。64 位 System V：前 6 个整型参数走 rdi/rsi/rdx/rcx/r8/r9，必须用 `pop rxx; ret` gadget 把参数从栈加载到寄存器，链更长且受限于 gadget 是否齐全（缺 pop rdx 时用 ret2csu，见 11-28）。B/C/D 均与两种约定相反。补充：32 位无 16 字节栈对齐问题；64 位调用函数前需 rsp%16==8（11-23 栈对齐）。本题与 11-28（64 位参数走哪些寄存器）互补：那题考 64 位的寄存器约定，本题对比 32 位压栈与 64 位寄存器传参导致的链结构差异，是跨位数做题的基础认知。"
+    },
+    {
+      "id": "q9",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "内核利用基础",
+      "question": "现代 Linux 内核开启 KASLR 后，内核代码/数据段基址每次启动随机化，内核利用必须先泄露内核基址。关于泄露内核基址的手段，下列说法错误的是？",
+      "options": [
+        "若 /proc/kallsyms 可读（部分 CTF 环境未限制普通用户读取），可直接读取 commit_creds 等符号的运行时地址，减去该符号的固定偏移即得内核基址",
+        "驱动若存在信息泄露漏洞（如读接口返回未初始化的内核栈/堆数据、或打印内核指针），可拿到一个已知符号地址，减去偏移得基址",
+        "KASLR 只随机化内核基址的低 12 位，泄露任意一个内核地址后无需知道它对应哪个符号就能直接算出基址",
+        "泄露到内核基址后，所有内核符号（commit_creds、prepare_kernel_cred、swapgs_restore_regs_and_return_to_usermode 等）和 gadget 地址都可用 base + 固定偏移计算"
+      ],
+      "answer": 2,
+      "explanation": "KASLR 随机化的是内核基址的高位（页对齐以上，随机化位数依版本与配置，x86-64 下约 9~28 位不等），低 12 位（页内偏移）固定不变；但泄露到一个内核地址后，仍必须知道该地址对应哪个符号、其固定偏移是多少，才能 base = leak - symbol_offset——不是随便泄露一个地址就直接得到基址。A 正确：kallsyms 可读时直接读符号地址最省事（CTF 内核题常故意不限制）；B 正确：驱动信息泄露（返回含内核指针的结构体、未清零的栈/堆数据、用 %p 而非 %pK 打印）是绕过 KASLR 的常见手段；D 正确：基址已知后所有符号/gadget 都能算。补充：还可通过 /proc/modules（泄露模块加载基址）、dmesg、或 KASLR 熵有限时直接爆破。11-24 在全链路提权中提到过 kallsyms 与信息泄露，本题专门聚焦 KASLR 的泄露手段与原理，是内核利用的第一步（KASLR 不绕过，后续 commit_creds/ROP 都无从定位）。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "堆利用",
+      "question": "某 64 位菜单题（glibc 2.32+，safe-linking 开启）提供 malloc/free，free 的参数完全可控（可 free 任意指针），且存在向栈或堆任意位置写数据的能力，但无法通过正常 tcache poisoning（无 UAF 改已有 free chunk 的 fd）。请说明 House of Spirit 技术：如何在目标地址附近伪造一个合法的 fastbin/tcache chunk，使 free(伪造指针) 后该 chunk 进 bin，再 malloc 把它分配出来、让 malloc 返回指定地址？需要满足哪些校验条件？给出关键布局。",
+      "answer": "House of Spirit 的核心：在攻击者可控的内存区域（栈、堆、.bss 等）手工伪造一个结构合法的 chunk，然后把该 chunk 的用户数据指针传给 free，使其进入 fastbin 或 tcache；后续 malloc 同大小就会从 bin 中取出这个伪造 chunk，返回其用户数据地址——从而让 malloc 返回攻击者指定的地址。它不依赖 UAF 改已有 chunk 的 fd，而是凭空造一个 chunk 塞进 bin。\n\n伪造 chunk 的布局（64 位，目标 chunk size 0x30 即用户请求 0x20 为例）：\n设想让 malloc 返回地址 target。在 target - 0x10 处（chunk 头起始）布置：\n  [target - 0x10] = prev_size（填 0 或前一 chunk 大小，通常 0 即可）\n  [target - 0x08] = size = 0x31   （0x30 | PREV_INUSE 位 1，必须合法且对齐）\n  [target]        = 用户数据起始（malloc 最终返回这里）\n  [target + 0x20] = 下一相邻 chunk 的 size，必须填一个合法值（如 0x21），否则 free 时校验 next_chunk 报错\n\nfree 时 glibc 必须满足的校验条件：\n1. chunk 指针（传给 free 的地址，即 target）必须 16 字节对齐（64 位 MALLOC_ALIGNMENT=16），否则报 'invalid pointer' 或对齐错误。\n2. size 字段合法：size >= 2*SIZE_SZ（64 位即 >= 0x20）、16 字节对齐、且不超过 system_mem 等上限；并落在 fastbin/tcache 的某大小类范围内。\n3. 物理相邻的下一 chunk（target + size 处）的 size 必须合法（不能过小、不能未对齐、不能超过 arena 上限），否则报 'invalid next size (free)'。这是最容易漏的一步——必须在伪造 chunk 的'末尾之后'再布置一个合法 size。\n4. PREV_INUSE 位正确设置：若伪造 chunk 认为前一 chunk 在用，size 的 bit0 置 1，避免 free 时触发向前合并（向前合并会去访问伪造 chunk 之前的内存导致崩溃）。\n5. 若进入 tcache：glibc 2.29+ 会写 key 字段防 double free，但第一次 free 伪造 chunk 不触发；2.32+ safe-linking 会混淆 fd，但 House of Spirit 只 free 一次就立即取回，fd 混淆不影响取到这个 chunk 本身。\n6. 若进入 fastbin：fastbin 有 double-free 检测（与链表头 top 比较），确保伪造 chunk 不与现有头重复。\n\n利用步骤：\n1. 在可控区域（如栈上 buf 内、或堆上某 chunk 数据区）按上述布局伪造好 chunk 头 + 下一 chunk 的合法 size。\n2. free( target ) → 伪造 chunk 进入对应大小类的 fastbin/tcache（free 的参数是用户数据指针 target，glibc 会自动减 0x10 找到 chunk 头）。\n3. malloc( 同大小 ) → 从 bin 中取出该伪造 chunk，返回 target。\n4. 向 target 写入所需内容（如覆盖返回地址为 gadget、或改写全局变量/函数指针）。\n\n典型用途与要点：\n- 用于'无 UAF 但有任意 free + 可控内存写'的场景，等价获得一次任意分配原语。\n- 常配合栈溢出：在栈上伪造 chunk，free 后 malloc 把栈地址返回，再写入覆盖返回地址。\n- 难点是满足 free 的全部校验（对齐、size 合法、next chunk size 合法），需在 GDB 中用 pwndbg 的 `heap` 命令检查布局。\n- 与 tcache poisoning（11-29 safe-linking）的区别：tcache poisoning 是篡改已有 free chunk 的 fd 指向目标，需 UAF；House of Spirit 是凭空伪造 chunk 塞进 bin，需任意 free + 可控内存。两者是不同维度的任意分配原语。\n- glibc 2.32+ 的 safe-linking 不影响 House of Spirit 基本流程（free 的是伪造 chunk，取的也是它，fd 混淆只影响链表后续节点）。",
+      "explanation": "House of Spirit 是'没有 UAF 但能控制 free 参数和内存内容'场景下的任意分配技术：手工伪造一个能通过 free 全部校验的 chunk，free 进 bin 再 malloc 取回，使 malloc 返回指定地址。核心难点是伪造 chunk 必须通过 glibc free 的完整校验链——对齐、size 合法、PREV_INUSE 防止前向合并、以及最易遗漏的'下一相邻 chunk 的 size 必须合法'。它与 tcache poisoning（改 fd，需 UAF，11-29）、large bin/unsorted bin attack（写指针原语，11-29/本题 Q6）是不同维度的堆利用原语。11-26 考了 double-free key 检测、11-29 考了 safe-linking，本题补全 House of Spirit 这条'伪造 chunk'路线，是现代堆题中任意分配原语的重要一环。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "shellcode",
+      "question": "某 64 位程序 NX 关闭（栈可执行）且已知栈地址，但对输入 shellcode 有两个限制：① 单次输入长度受限（如只允许写入 8~16 字节），无法一次写入完整的 execve shellcode；② 禁止出现某些字节（如 0x00、0x0a）。请说明如何分段构造并拼接 shellcode 以绕过这两个限制，给出关键思路与示例。",
+      "answer": "受限 shellcode 的核心矛盾：长度不够一次写完整 shellcode，且有坏字符。解决思路是'分段写入 + 跨段跳转粘合'，利用寄存器或栈作为跨段数据中转。\n\n一、绕过长度限制（分段写入 + 跳转粘合）：\n1. 若程序可多次输入，把完整 shellcode 拆成多段，分多次写到栈上连续（或已知相对位置）的不同区域。\n2. 每段末尾放一个相对短跳 `jmp rel8`（2 字节，编码 EB xx）跳到下一段——相对短跳是位置无关的，只要算出两段之间的物理距离：rel8 = 目标地址 - (当前 jmp 指令的下一条地址)，范围 -128~+127。\n3. 第一段先获得执行（返回地址指向第一段），第一段末尾 jmp 到第二段，依次衔接，最终拼出完整逻辑。\n4. 若段间距离超过 ±127 字节，改用 `jmp rel32`（5 字节），或借助寄存器：把下一段地址放进某个寄存器（pop/lea 到 rax），再 `jmp rax`——寄存器间接跳转无距离限制。\n5. 验证：每段单独在 GDB 中给入口下断，确认该段能正确跳到下一段，逐段跑通后再拼接整链（与 11-29 提到的分段验证 ROP 链方法一致）。\n\n二、绕过多字节限制（坏字符规避）：\n1. 避免 0x00：64 位地址/立即数常含大量 0x00。常用技巧：\n   - 用 `xor eax, eax` 代替 `mov eax, 0`（前者机器码无 0x00）；写 32 位寄存器会自动零扩展高 32 位，避免写 64 位立即数。\n   - 小值用 `push imm8; pop reg` 代替 `mov reg, imm64`。\n   - 字符串 '/bin/sh' 不要依赖含 0 的固定地址，改用 push 字符串到栈上再 mov rdi, rsp 取地址（shellcraft.sh 内部就是这么做的，避免程序必须自带该字符串）。\n2. 避免 0x0a（换行，若输入走 gets/readline）：检查 shellcode 字节编码，用功能等价但编码不含 0x0a 的指令替换。\n3. pwntools 提供自动编码：`pwnlib.encoders.encoder.encode(shellcode, badchars=b'\\x00\\x0a')` 会对 shellcode 编码并在头部加自解码 stub（运行时解码还原原始 shellcode 再跳转执行）；但编码后长度增加，若长度限制太紧装不下，需手动优化字节。\n\n三、组合示例（长度受限 + 禁 0x00）：\n若程序有 read(0, buf, N) 可多次调用：第一段输入极短的 shellcode 到 buf1（功能：再调用一次 read 把第二段读入 buf2，然后 jmp buf2），把返回地址指向 buf1；buf1 执行时调 read 读入第二段（无长度限制，只要 buf2 够大）到 buf2，再 jmp buf2 执行完整 shellcode。第一段只需'读入 + 跳转'，可以很短；第二段用 encoder 处理坏字符。这样把'长度限制'和'坏字符'两个约束分解到不同段解决。\n\n关键要点：\n- 跨段跳转优先用 `jmp rel8`（2 字节、位置无关、编码不易含坏字符），距离超范围再用寄存器间接跳转 `jmp rax`。\n- 偏移必须按'内存物理地址'静态计算（用 GDB 看每段实际加载地址），不是按段的逻辑顺序。\n- 坏字符检查：`shellcode.count(b'\\x00')` 确认无禁字节，或用 pwntools 工具自动校验。\n- 若 NX 开启则此路不通（需 ROP/ret2mprotect，见 11-25）；本题 NX 关闭是走 shellcode 的前提。\n- 每段单独验证通过后再拼接，避免整链崩溃后无法定位是哪段出错。",
+      "explanation": "受限 shellcode 是实战中常见的硬约束：长度不够就分段写入、用 jmp rel8 跨段粘合；有坏字符就用等价指令替换或 pwntools encoder 编码。核心是'分段 + 跨段跳转 + 坏字符规避'三者结合，必要时把两个约束分解到不同段分别解决。11-26 考了 ORW shellcode（功能层面，seccomp 禁 execve 时读 flag），11-24 考了 32 位栈 shellcode（地址泄露前提），11-23 考了 shellcraft/encoders（工具层面）；本题聚焦'当 shellcode 受长度和坏字符双重限制时如何手工构造与拼接'这一实战难题，理解相对短跳的偏移计算和寄存器中转是关键，与用户记忆中'受限 shellcode 分段拼接'的经验一致。"
+    }
+  ]
+}
