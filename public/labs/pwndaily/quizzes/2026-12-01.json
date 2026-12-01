@@ -1,0 +1,154 @@
+{
+  "date": "2026-12-01",
+  "title": "Pwn 每日一练 · Day 014",
+  "topics": [
+    "保护机制",
+    "pwntools",
+    "IDA逆向",
+    "GDB调试",
+    "栈溢出",
+    "libc地址泄露",
+    "栈迁移",
+    "内核利用基础",
+    "堆利用"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "保护机制",
+      "question": "某 64 位 CTF 程序 checksec 结果为：NX enabled、Canary disabled、PIE disabled、Partial RELRO。程序存在栈溢出可控制返回地址，但尚未泄露任何地址。在不考虑其他辅助原语的前提下，最直接合理的 getshell 路线是？",
+      "options": [
+        "直接在栈上布置 shellcode 并跳转执行（只要 NX 开启就能走这条路线）",
+        "先用 ROP 调用程序内已导入的输出函数（如 puts）泄露某个已调用函数的 GOT 表项以获取 libc 基址，再返回 main 重发 payload 调用 system('/bin/sh')，即经典两阶段 ret2libc",
+        "因为 Canary 关闭，直接把返回地址覆盖为 0x400000 即可 getshell",
+        "必须先逐字节爆破 Canary 才能继续覆盖返回地址"
+      ],
+      "answer": 1,
+      "explanation": "Canary disabled → 可直接覆盖返回地址，无需爆破（排除 D）。NX enabled → 栈/堆数据页不可执行，不能走 shellcode（排除 A，A 还把 NX 开启说反了）。PIE disabled → 程序内函数/GOT 地址固定；Partial RELRO → .got.plt 可写但关键是 GOT 可读。没有地址泄露 → 先用 ROP 调 puts/write 泄露某个'溢出前必定调用过'的函数的 GOT 表项（其值为 libc 真实地址），算出 libc 基址，再返回 main 重发 payload 调 system——这正是 11-29 考过的两阶段 ret2libc 全链。C 错：返回地址必须指向有效代码（gadget/函数），随便填 0x400000 会段错误。\n\n决策速查（综合判断利用路线）：\n- NX 关闭 + 已知栈地址 → 栈上 shellcode（11-24）；\n- NX 开启 + 有输出函数 → ret2libc（泄露 GOT→system）；\n- NX 开启 + 无输出但有格式化字符串 → 格式化字符串泄露或改 GOT；\n- gadget 极少（仅 pop rax + syscall）→ SROP（11-26）；\n- 溢出长度不足以放下完整 ROP 链 → 栈迁移到 .bss（11-28）；\n- 程序自带 backdoor → 优先 ret2text（本题 Q11）。\n本题每个机制单独都在 11-24~11-30 考过，本题考的是把 checksec 各项综合起来做路线决策。"
+    },
+    {
+      "id": "q2",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "libc地址泄露",
+      "question": "远程 CTF 题目未提供 libc.so.6 附件时，泄露若干 libc 函数地址后需先确认远程 libc 版本才能算准符号偏移。常用工具是 ______（基于本地 libc 数据库）或在线查询网站 ______（填域名）；单函数匹配常返回多个候选，为提高准确率应至少泄露 ______ 个以上函数地址交叉验证。若题目提供了 libc 附件，pwntools 中可用 elf.______ 直接获取该 libc 对象（最准确）。",
+      "answer": [
+        "LibcSearcher;libc.rip;2;libc",
+        "LibcSearcher，libc.rip，2，libc",
+        "libc-database;libc.rip;2;libc"
+      ],
+      "explanation": "无附件时不能靠 elf.libc 拿准确偏移，必须凭泄露地址反查版本。LibcSearcher 是封装 libc-database 的 Python 工具，用 add_condition 附加多个函数地址可缩小候选；在线站点 libc.rip（旧版 libc.blukat.me）可直接粘贴地址查询。单函数（如只泄露 puts）匹配往往返回多个偏移相近的候选版本，至少泄露 2 个函数（puts + read、或 puts + __libc_start_main）交叉验证才能锁定唯一版本。题目附 libc 时直接 elf.libc 返回 ELF 对象，libc.sym['system'] 等取偏移零误差，应优先使用。注意：远程 libc 必须与选定版本一致，否则所有偏移全错——拿到 shell 后可用 `libc = ELF('/lib/x86_64-linux-gnu/libc.so.6')` 或在靶机 ldd 验证。本题与 11-29 两阶段 ret2libc（假定已知 libc）互补：那题是已知 libc 后的利用，本题考未知 libc 时如何先锁定版本。"
+    },
+    {
+      "id": "q3",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "在 IDA Pro 中快速定位二进制的栈溢出等漏洞函数，最高效的入口之一是查看程序导入了哪些危险函数。下列操作思路正确的是？",
+      "options": [
+        "打开 Imports 窗口（View → Open subviews → Imports）查找 gets、strcpy、sprintf、scanf 等危险导入函数 → 对命中项按 X 查看交叉引用 → 跳转到调用处用 F5 分析是否存在长度不受限的读入/拷贝",
+        "在 Exports 窗口中搜索 gets",
+        "用 Strings 窗口（Shift+F12）搜索 'overflow' 关键词",
+        "只能从 main 开始逐函数人工阅读伪代码"
+      ],
+      "answer": 0,
+      "explanation": "Imports 窗口列出所有动态导入的外部函数，危险函数（gets 不限长读入、strcpy 不限长拷贝、sprintf 不限长格式化写、scanf 配合 %s 不限长读）一旦被导入，漏洞往往就在其调用处。对导入符号按 X 查看交叉引用可快速定位所有调用点，再 F5 看调用上下文是否对长度做了限制（如 read 的 count、strncpy 的 n）。B 错：Exports 是程序自身导出的函数，与漏洞入口无关；C 错：Strings 找的是字符串常量，搜 'overflow' 无意义（应结合 Q5 识别危险函数）；D 效率最低。这与 11-28 用字符串定位 backdoor、11-29 从 _start 找 main、11-30 patch 指令互补：那些是'找后门/找入口/改代码'，本题是'从危险导入函数反向定位漏洞点'，是逆向找洞的第一步。"
+    },
+    {
+      "id": "q4",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "GDB 中查看内存内容的命令格式为 x/NFU（斜杠后三个参数均可省略）：N 表示 ______，F 表示 ______（如 x 十六进制、s 字符串、i 指令），U 表示 ______（如 b 单字节、w 4 字节、g 8 字节）。查看地址 0x401234 起的 20 条汇编指令用 ______；查看某地址处的字符串用 ______；注意：只有当寄存器存放的是 ______ 时才能用 x 命令读取其指向的内存，否则会去读一个非法地址触发段错误。",
+      "answer": [
+        "数量;显示格式;单位大小;x/20i 0x401234;x/s 0xaddr;地址",
+        "数量，显示格式，单位大小，x/20i 0x401234，x/s 0xaddr，地址"
+      ],
+      "explanation": "x/NFU：N=显示数量（重复次数）、F=显示格式（x 十六进制、d 十进制、u 无符号、s 字符串、i 指令、c 字符等）、U=单位大小（b 1 字节、h 2 字节、w 4 字节、g 8 字节）。常用组合：x/20i $rip 看接下来 20 条汇编、x/s $rdi 看 rdi 指向的字符串、x/20gx $rsp 看栈上 20 个 8 字节十六进制。x 命令要求传入的是地址；若把一个普通数值（如 read 的返回值 0x5、或某个立即数）传给 x，GDB 会试图读地址 0x5 → 段错误——所以寄存器只有在存地址时才能 x，先 info registers 确认。与 11-29 vmmap（看各内存区域的起止与权限）互补：vmmap 回答'某段是否可读写、属于哪个模块'，x 回答'某地址具体存了什么内容'；11-25 考过反向调试、11-24 考过 attach 与条件断点，本题补全最基础的内存查看命令。"
+    },
+    {
+      "id": "q5",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "栈溢出",
+      "question": "下列 C 标准库函数/调用方式中，哪一个在正常使用下对输入长度做了显式限制、不会引入栈溢出风险？",
+      "options": [
+        "gets(buf)",
+        "strcpy(dst, src)",
+        "fgets(buf, sizeof(buf), stdin)",
+        "sprintf(buf, \"%s\", user_input)"
+      ],
+      "answer": 2,
+      "explanation": "fgets(buf, n, stream) 显式指定最多读 n-1 字节并自动补 '\\0'，只要 n 传的是 sizeof(buf)（而非更大的值），长度就可控，不会溢出 buf。gets 不限制长度、遇换行才停，早已被 C11 标准移除，是最经典的栈溢出源头；strcpy 遇 '\\0' 才停止、不检查目标缓冲区大小；sprintf 配合 %s 把源串原样写入、不限长度——三者都可能溢出。安全替代：fgets 替代 gets、snprintf 替代 sprintf、strncpy（但需手动补零且注意截断不保证以 \\0 结尾）。注意 read(fd, buf, n) 本身限长，但若传入的 n 大于 buf 实际大小仍会溢出——关键看 count 是否正确。逆向时配合 Q3：在 Imports 看到 gets/strcpy/sprintf 就要重点审查其调用处的长度参数。本题从'识别安全/危险函数'的角度，与前面栈溢出利用类题目互补。"
+    },
+    {
+      "id": "q6",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "libc地址泄露",
+      "question": "用 ROP 泄露某个 GOT 表项（存放 libc 函数真实地址）时，puts、write、printf 三个输出函数各有优劣。下列说法错误的是？",
+      "options": [
+        "puts(got) 链最短（只需 rdi 一个参数），但 puts 遇 '\\x00' 停止输出；64 位 libc 地址最高字节为 0x00，puts 会在该处截断，可能导致收到不足 8 字节，需用 ljust(8, b'\\x00') 补齐再 u64",
+        "write(1, got, 8) 按指定长度精确输出 8 字节，不受 '\\x00' 截断影响，是最可靠的泄露方式；但需要布置 rdi=1、rsi=got、rdx=8 三个参数，若缺 pop rdx/rsi gadget 需用 ret2csu",
+        "printf(\"%s\", got) 同样遇 '\\x00' 停止（%s 按字符串输出遇空字节截止），并非不受截断影响；且它需要 rdi=格式串、rsi=got 两个参数，并不比 write 更方便",
+        "若程序导入了多个输出函数，优先选'溢出点之前从未被调用过'的那个作为泄露对象，确保其 GOT 表项尚未被绑定为真实地址"
+      ],
+      "answer": 3,
+      "explanation": "D 错误：恰好相反——应选'溢出点之前必定已被调用过'的函数作为泄露对象。Partial RELRO 默认延迟绑定，未调用过的函数其 GOT 表项仍指向 PLT 内部的解析桩地址，泄露出来不是 libc 真实地址（11-30 Q5 考过 lazy binding 时机）；只有调用过一次后 dl_runtime_resolve 才把真实地址写回 GOT，泄露才有效。菜单题的 puts/printf 常被菜单打印调用过，是首选。A 正确：puts 截断是实战最常见坑，recvline 可能只收到 6~7 字节，必须 ljust 补零；若地址中间也含 0x00 导致截断严重，改用 write。B 正确：write 按长度输出最可靠，唯一代价是凑三参数（64 位需 pop rdi/rsi/rdx，缺则 ret2csu，见 11-28）。C 正确：printf(\"%s\", got) 也遇 \\x00 截断，且要两个参数，一般不优先。选择原则：能 puts 就用 puts（链最短），截断严重或要精确长度就用 write，printf 通常不优先。本题把 11-29 全链解释中提到的 puts 截断细节，与 11-30 的绑定时机结合，系统对比三个泄露输出函数。"
+    },
+    {
+      "id": "q7",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "栈迁移",
+      "question": "栈迁移有两种常见 gadget 形态：11-28 详细考过的 `leave; ret` 型，以及 `pop rsp; ret` 型。关于 `pop rsp; ret` 型栈迁移，下列说法正确的是？",
+      "options": [
+        "pop rsp; ret 执行时先把当前栈顶 8 字节弹出赋给 rsp（改写栈指针），再 ret 从新栈顶弹出返回地址；因此 payload 中'返回地址槽写 pop rsp;ret 的地址，紧邻其高地址的栈槽写目标栈地址'，执行后 rsp 切换到目标地址",
+        "pop rsp; ret 与 leave; ret 完全等价，只是指令编码不同，payload 布局也完全一样",
+        "pop rsp; ret 只能把栈迁移到 .bss，不能迁移到堆或栈上其他位置",
+        "使用 pop rsp; ret 迁移后，原栈上布置的 ROP 链会被自动复制到新栈上，无需预先在目标地址布置二阶段链"
+      ],
+      "answer": 0,
+      "explanation": "`pop rsp; ret` 的执行：pop rsp 把当前栈顶 [rsp] 的 8 字节弹出并赋给 rsp（栈指针被改写为该值），随后 ret 从新的 rsp 处弹出 8 字节到 rip。固定 payload 模式：溢出 padding → saved rbp 槽 → 返回地址槽写 [pop rsp; ret 地址] → 紧接着（更高地址）的栈槽写 [目标栈地址 target]。函数 ret 跳到 pop rsp;ret → pop rsp 弹出 target 赋给 rsp → ret 从 target 处弹出第一条指令 → 执行预先布置在 target 的二阶段 ROP 链。B 错：leave;ret 是 `mov rsp,rbp; pop rbp`，依赖 saved rbp 被控制（11-28 考过需两次 leave）；pop rsp;ret 直接改 rsp、不依赖 rbp，两者机制与 payload 布局都不同。C 错：target 可以是任意可写可读地址（.bss/堆/栈）。D 错：迁移后 CPU 从新栈取指，原栈内容不会被复制，二阶段链必须预先写在 target 处。记忆要点：'返回地址槽 = pop rsp;ret，相邻高地址槽 = 目标地址'。与 11-28 的 leave;ret 型（靠控制 saved rbp）互补，是栈迁移的另一种标准形态。"
+    },
+    {
+      "id": "q8",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "内核利用基础",
+      "question": "内核提权最经典的动作是调用 commit_creds(prepare_kernel_cred(0))。请从进程凭证（cred）结构的角度说明：为什么这两行能让当前进程拿到 root 权限？current 指针、prepare_kernel_cred、commit_creds 各自的作用是什么？给出关键思路。",
+      "answer": "原理：Linux 用 cred 结构体记录一个进程的权限（uid/gid/euid/suid/fsuid 及能力集等）。每个 task_struct（进程描述符）里有 `const struct cred *real_cred` 和 `*cred` 两个指针，指向该进程当前的凭证。内核的权限检查（capable()、文件操作的 uid 校验等）都基于 current->cred 中的字段——只要把当前进程的 cred 指针换成一个 uid=0（root）的 cred，进程就拥有 root 权限。\n\n三者的作用：\n1. current：内核宏，获取当前 CPU 上正在运行进程的 task_struct 指针（x86-64 下通过 per-cpu 变量或 GS 段取得）。commit_creds 内部作用于 current，所以调用者无需显式传 current——它改的就是'触发漏洞的那个进程'的凭证。\n2. prepare_kernel_cred(0)：在内核中分配并构造一个新的 cred，参数 0 表示'以内核 init/swapper 线程（其 cred 全 0，即 root）为模板复制权限'，返回新 cred 的指针（其 uid/gid/euid 等均为 0）。\n3. commit_creds(new_cred)：把传入的 new_cred 安装为当前进程的真实凭证——更新 current->real_cred 和 current->cred、释放旧 cred、执行 LSM 安全检查回调。执行后 current->cred->uid == 0，当前进程即 root。\n\n为什么有效：\n- 提权的本质不是改某个全局变量，而是'把当前进程的 cred 指针替换为一个 root cred'。commit_creds 完成这个替换。\n- 参数 0 是因为 init 内核线程的 cred 是全 0（root），复制它就得到 root 凭证；若传当前进程指针则得到自身凭证（不提权，仅用于重新计算能力）。\n\n在内核 ROP 中的用法（与 11-24 全链呼应）：\n- 泄露内核基址后定位 prepare_kernel_cred、commit_creds 地址（base + 固定偏移）。\n- ROP 链：pop rdi ← 0；call prepare_kernel_cred → 新 cred 指针在 rax；用 `mov rdi, rax; ret` 类 gadget 把 rax 搬到 rdi；call commit_creds → 提权完成。\n- 之后用 swapgs_restore_regs_and_return_to_usermode gadget + iretq 帧安全返回用户态，回去的进程已是 root。\n- 若有任意写原语，更简洁的替代是覆盖 modprobe_path（11-24），无需调用这两个函数。",
+      "explanation": "commit_creds(prepare_kernel_cred(0)) 是内核提权的'标准动作'，理解它必须先理解 cred 模型：权限存在 current->cred 里，提权 = 把这个指针换成 root cred。prepare_kernel_cred(0) 造一个 root cred，commit_creds 把它装到当前进程。11-24 考了完整提权链的'怎么用'（KASLR→SMEP/SMAP→modprobe→返回用户态），11-26 考了保护机制对利用面的限制，11-30 考了 KASLR 的泄露手段；本题补上'为什么这样就能提权'的原理层——理解 current/cred 才能看懂这条链，也才能理解 modprobe_path 等替代方案为何有效。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "某 64 位菜单题（glibc 2.32+，safe-linking 开启）提供 malloc/free/edit，存在 UAF（可读写已 free chunk）且能泄露一个堆地址。请说明完整的 tcache poisoning 利用链：如何从泄露堆地址到让 malloc 返回任意地址？给出关键步骤、safe-linking 的解混淆/重混淆公式，以及 2.34+ 移除 hook 后拿到任意分配通常衔接什么技术 getshell。",
+      "answer": "tcache poisoning 的目标：篡改 tcache 单链表中某 free chunk 的 fd 指针，使后续 malloc 从该 bin 取块时返回攻击者指定的地址，从而获得'向任意地址写'的能力（通过对返回的 chunk 调 edit 写入）。\n\n前提：需要一个堆地址泄露（用于 safe-linking 解/重混淆），以及能修改 free chunk fd 的原语（UAF 或堆溢出）。\n\n关键步骤：\n1. 泄露堆地址：利用 UAF 读取 tcache/fastbin 中 free chunk 的 fd（混淆值），或通过程序的信息泄露拿到任意一个堆地址 heap_leak，推算出要投毒的 chunk 自身地址 A（heap 基址 + 固定偏移）。\n2. free(A) 使其进入对应大小类的 tcache 链表（链表头指向 A，A 的 fd 经 safe-linking 混淆后指向下一块或 NULL）。\n3. 篡改 A 的 fd（投毒）：通过 UAF/edit 修改 A 的 fd 字段（chunk 用户数据起始处 +0x00，注意 +0x10 是 key 字段）。要让下次 malloc 返回目标地址 target，写入 A->fd 的值应为：\n     fake_fd = (A >> 12) XOR target\n   （safe-linking 重混淆公式：存储值 = chunk 自身地址>>12 异或 真实下一块地址）\n   只要不再 double free 同一指针（仅改 fd 不再次 free），不触发 tcache key 检测。\n4. 第一次 malloc 同大小 → 返回 A（A 出 bin），同时 glibc 解混淆 A 的 fd：real_fd = (A>>12) XOR fake_fd = (A>>12) XOR (A>>12) XOR target = target → 链表头变为指向 target。\n5. 第二次 malloc 同大小 → 从链表头取 target → malloc 返回 target 地址。\n6. 通过 edit 向 target 写入任意内容（覆盖函数指针 / 全局变量 / 伪造结构）。\n\nsafe-linking 两个互逆公式（glibc 2.32+）：\n- 读（解混淆，还原真实 fd）：real_fd = (chunk_addr >> 12) XOR fd_stored\n- 写（重混淆，伪造 fd 指向 target）：fake_fd = (chunk_addr >> 12) XOR target\n核心是必须知道 chunk_addr（泄露堆地址后可算），否则无法绕过 safe-linking。\n\n2.34+ 移除 __malloc_hook/__free_hook 后，拿到任意分配的去向：\n- 不能再写 hook 直接 getshell。\n- 把 malloc 分配到 _IO_list_all 或 stdout 附近，配合 unsorted bin attack（11-30）/ large bin attack（11-29）布置伪造的 _IO_FILE 结构体，触发 abort → FSOP（House of Apple 系列，11-28 考 HOA2）getshell。\n- 或分配到某个函数指针/全局变量位置改写。\n\n关键要点：\n- safe-linking 是门槛：无堆地址泄露则无法正确篡改 fd。\n- 与 fastbin attack 的区别：tcache 早期取块无 size 校验、可任意分配；fastbin 始终有严格 size 校验（11-28 考过 0x80 / 16 字节对齐）。\n- 与 House of Spirit（11-30）的区别：tcache poisoning 篡改已有 free chunk 的 fd（需 UAF），House of Spirit 是凭空伪造 chunk 塞进 bin（需任意 free + 可控内存）。\n- 若要 double free 同一 chunk，需先清除其 key 字段（malloc 拿回或覆写 key 为非 tcache 值，11-26 考过）。",
+      "explanation": "tcache poisoning 是现代堆题最基础的'任意分配'原语，glibc 2.32+ 的 safe-linking 给它加了'必须先泄露堆地址'的门槛。掌握两个互异或公式（读解混淆、写重混淆）是核心，配合 UAF 篡改 fd 即可让 malloc 返回任意地址。11-29 考了 safe-linking 的数学公式本身，11-25 考了 UAF 的概念，11-30 考了 House of Spirit 这条平行路线；本题把'泄露堆地址 → 解混淆 → 篡改 fd → 二次 malloc 返回目标 → 写目标'串成完整链，并点出 2.34+ 移除 hook 后任意分配的去向（衔接 FSOP），是堆利用从'原语'到'完整利用'的关键拼图。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "内核利用基础",
+      "question": "现代 Linux 内核同时开启 SMEP 和 SMAP 时，ret2usr（跳用户态 shellcode）和用户态 ROP 都失效。请说明 ret2dir（return-to-direct-mapping）技术的原理：内核的直接映射区（physmap / direct mapping）是什么？攻击者如何利用它同时绕过 SMEP 和 SMAP？给出关键利用思路与需要泄露的信息。",
+      "answer": "内核直接映射区（physmap / direct mapping）：\nLinux 内核把系统的全部（或大部分）物理内存线性映射到内核虚拟地址空间的一个固定区域，称为直接映射区（x86-64 下从 __PAGE_OFFSET 起始，KASLR 后整体随机偏移）。映射关系是线性的：内核虚拟地址 - 直接映射区基址 = 物理地址（低 12 位页内偏移不变）。这意味着：用户态进程在某个物理页中存放的任何数据（ROP 链、shellcode、伪造结构体），在内核虚拟地址空间的直接映射区都有一个对应的'内核态可见'副本——内核可以合法地访问这个副本。\n\nSMEP/SMAP 分别阻止什么：\n- SMEP：内核态（ring 0）不能执行位于用户态页的代码 → ret2usr 失效。\n- SMAP：内核态不能读/写位于用户态页的数据 → 把 ROP 链放用户态失效。\n\nret2dir 绕过思路：\n1. 攻击者在用户态准备好 ROP 链 / shellcode / 数据，它们存放在某个物理页 P 中。\n2. 物理页 P 同时被映射进两个虚拟地址空间：\n   - 用户态虚拟地址 U（用户页，受 SMEP/SMAP 保护，内核不能直接执行/访问）；\n   - 内核态直接映射区虚拟地址 K（内核页，内核态可合法访问/执行）。\n3. 算出 K（物理页 P 在直接映射区的内核虚拟地址）：\n   - 泄露一个内核直接映射区地址（通过信息泄露拿到某内核堆/内核栈地址，它们就在直接映射区或可换算）；或通过 /proc/self/pagemap 解析用户页的物理页号 PFN，再加上直接映射区基址（需先泄露基址对抗 KASLR）得到 K。\n4. 内核 ROP 链与数据全部用 K 布置：\n   - 执行的 gadget 来自内核 .text（内核态可执行，不违反 SMEP）；\n   - ROP 链内容和数据放在直接映射区 K 处（内核态可访问，不违反 SMAP）。\n5. 这样既不执行用户态代码（SMEP 不触发——执行的是内核映射区/内核 .text），也不访问用户态页（SMAP 不触发——访问的是内核直接映射区的同一物理页副本），两个保护同时被绕过。\n\n为什么有效：\nSMEP/SMAP 是按'虚拟地址属于用户态还是内核态'（页表项的 U/S 位）来判断的。直接映射区的页是内核态页（S 位），所以内核访问/执行它都合法——尽管其物理内容与用户态页完全相同。本质是'同一份物理数据，换一个内核态虚拟地址去访问'。\n\n需要泄露的信息：\n- 内核基址（KASLR）：定位 .text 中的 gadget 与函数（commit_creds 等）。\n- 直接映射区基址或一个直接映射区内地址：把用户态数据的物理地址换算成内核态虚拟地址 K。\n- 用户数据所在物理页号（通过 pagemap 或从泄露反推）。\n\n关键要点与局限：\n- ret2dir 解决'ROP 链和数据放哪'的问题，gadget 仍来自内核 .text。\n- KPTI（页表隔离）把直接映射区从用户态页表中移除，但内核态执行时仍能访问直接映射区，ret2dir 在内核 ROP 阶段依然可用（KPTI 不阻止内核访问自己的直接映射区）——这一点常被误解。\n- 与 modprobe_path 覆盖（11-24）对比：有任意写原语时 modprobe_path 更简单；ret2dir 用于'只有内核栈溢出、能控制 RIP，但没有任意写、且 SMEP/SMAP 全开'的场景。",
+      "explanation": "ret2dir 是 SMEP+SMAP 双重开启、又没有任意写原语时的关键绕过技术，核心洞察是'内核把所有物理内存线性映射进内核地址空间'——用户态数据在直接映射区有一份内核态可见的副本，用这份副本的地址布置 ROP 链就同时绕过了 SMEP（不执行用户态页）和 SMAP（不访问用户态页）。11-26 辨析了 SMEP/SMAP 各自阻止什么，并在'两者同时开启的策略'里仅一句话提到了 ret2dir；本题专门展开它的原理、物理页→内核虚拟地址的换算方法、所需泄露信息，以及 KPTI 不影响其在内核态执行阶段有效性这一常见误解，是内核利用从'知道有这招'到'真正会用'的进阶。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "栈溢出",
+      "question": "某 64 位程序（NX 开启，Canary 关闭，PIE 未开，Partial RELRO）存在栈溢出可覆盖返回地址。逆向发现程序内有一个未被调用的孤立函数 backdoor，其伪代码为 system(\"/bin/sh\")（字符串 \"/bin/sh\" 也在程序内）。请说明 ret2text 利用的完整步骤，并解释：为什么有时直接把返回地址覆盖为 backdoor 入口却拿不到 shell（列出常见失败原因与排查方法）？",
+      "answer": "ret2text 核心：程序自身 .text 段已存在能 getshell 的代码（backdoor），利用时不需要泄露 libc、不需要构造复杂 ROP，只需把控制流劫持到 backdoor 地址即可——这是最简单的 getshell 路线，做题时应优先逆向查找。\n\n完整步骤：\n1. 定位 backdoor 地址：IDA 中 Shift+F12 搜 \"/bin/sh\" 或 \"sh\" → 按 X 交叉引用找到引用它的函数 → F5 确认是直接 system(\"/bin/sh\")；该函数在函数列表（Ctrl+F3）中交叉引用数为 0（孤立、未被调用），更应重点怀疑。地址记为 backdoor_addr。也可在 Imports 确认 system 被导入。\n2. 确定溢出偏移：用 cyclic 触发崩溃，GDB 查看 fault 地址，cyclic_find 反算 buf 到返回地址的距离 offset（本题 Canary 关闭，无需处理 Canary，offset 直达返回地址）。\n3. 构造 payload：\n     payload = b'A' * offset + p64(backdoor_addr)\n4. 发送 → 函数 ret 跳到 backdoor → 执行 system(\"/bin/sh\") → getshell；随后 io.interactive() 交互。\n\n直接跳 backdoor 却失败的常见原因与排查：\n1. 16 字节栈未对齐（64 位最常见）：System V ABI 要求函数调用前 rsp%16==8。从溢出点直接 ret 进 backdoor 时，rsp 的对齐状态可能不满足 system 内部 movaps 指令的要求 → system 内 SIGSEGV，表现为'跳过去了但没 shell'。排查：GDB 在 backdoor 入口 / system 入口下断，`p $rsp % 16` 看是否为 8；不满足则在 backdoor_addr 前插一个 ret gadget 微调：\n     payload = b'A'*offset + p64(ret_gadget) + p64(backdoor_addr)\n2. backdoor 的参数来源问题：若 backdoor 不是'裸'调用，F5 看它取 \"/bin/sh\" 的方式——若是 `lea rdi, [rip+str]; call system`，从入口跳即可；若 rdi 依赖外部传入或某全局变量，直接跳会取到垃圾，需在跳转前用 ROP 布置 rdi = 字符串地址。\n3. backdoor 里的字符串并非交互 shell：有的 backdoor 是 system(\"cat /flag\")（能读 flag 但不交互）或字符串地址需重定位（PIE 开启时要加程序基址）。本题 PIE 未开，地址固定。\n4. backdoor 带完整栈帧（push rbp; mov rbp,rsp; ...; leave; ret）：从入口跳一般没问题，但若中途跳入会导致 rbp 错乱；应从函数入口跳。\n5. system 被 seccomp/沙箱限制：若程序开了 seccomp 禁 execve，system 也会失败，需改走 ORW（11-26）。\n6. 确认字符串未被覆盖：跳转前 `x/s $rdi` 确认 rdi 确实指向 \"/bin/sh\"。\n\n排查流程：GDB 下断在 backdoor_addr → si 单步看是否走到 call system → call 前 `i r rdi` + `x/s $rdi` 确认参数 → 进 system 后看崩在哪条指令（崩在 movaps = 对齐问题，崩在取 rdi = 参数问题）。对齐和参数都对还失败，检查 seccomp 或字符串是否被覆盖。\n\n关键要点：\n- ret2text 不依赖泄露、不依赖 libc 版本、不依赖 NX 关闭，是优先级最高的路线（只要程序自带后门）。\n- 64 位下'跳对了却没 shell'几乎都是 16 字节栈对齐问题，先插一个 ret gadget 试。\n- 与 ret2libc（11-29）、SROP（11-26）、栈 shellcode（11-24）互补：有 backdoor 先 ret2text，没有再走其他路线。",
+      "explanation": "ret2text 是 Pwn 题的'第一选择'——逆向发现程序自带 backdoor 时，直接覆盖返回地址跳过去即可，比 ret2libc/shellcode 都简单。11-28 考过'如何在 IDA 中分析定位 backdoor'（分析侧），11-24/25/29 考了各种 getshell 全链（shellcode/ret2mprotect/ret2libc），但没有专门考 ret2text 的'利用侧 + 失败排查'。本题补上这条最基础路线的完整步骤，并重点讲清 64 位下最常见的失败原因——栈对齐（插 ret gadget）和参数来源（rdi 是否正确），这两点是实战中'明明跳对了却没 shell'的头号元凶。"
+    }
+  ]
+}
