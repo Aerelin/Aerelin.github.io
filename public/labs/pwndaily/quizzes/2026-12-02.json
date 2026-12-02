@@ -1,0 +1,151 @@
+{
+  "date": "2026-12-02",
+  "title": "Pwn 每日一练 · Day 015",
+  "topics": [
+    "保护机制",
+    "pwntools",
+    "GDB调试",
+    "IDA逆向",
+    "格式化字符串",
+    "libc地址泄露",
+    "ROP链构造",
+    "堆利用",
+    "IO_FILE"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "保护机制",
+      "question": "拿到一个 ELF 想精确判断它开启的是 Partial RELRO 还是 Full RELRO（而不是只看 checksec 的结论），用 readelf 应如何判定？下列说法正确的是？",
+      "options": [
+        "只要 readelf -l 能看到 GNU_RELRO 段，就是 Full RELRO",
+        "存在 GNU_RELRO 段，且动态段（readelf -d）中含有 BIND_NOW 标志（DT_BIND_NOW，或 DT_FLAGS 含 DF_BIND_NOW / DT_FLAGS_1 含 DF_1_NOW），才是 Full RELRO；仅有 GNU_RELRO 而无 BIND_NOW 是 Partial RELRO",
+        "看 .got.plt 节是否存在——存在就是 Full RELRO",
+        "checksec 只能看 PIE 不能看 RELRO，必须用 readelf 才能判断"
+      ],
+      "answer": 1,
+      "explanation": "GNU_RELRO 段只表示'有一部分 GOT 在加载后会被设为只读'，Partial RELRO 和 Full RELRO 都有这个段（排除 A）。两者的区别在于符号解析时机：Partial RELRO 默认延迟绑定，.got 只读但 .got.plt 可写；Full RELRO 额外要求 BIND_NOW——加载时由动态链接器解析全部符号并完成重定位，随后把整个 GOT（含 .got.plt）设为只读。BIND_NOW 对应动态段标志 DT_BIND_NOW（旧）或 DT_FLAGS_1 中的 DF_1_NOW，readelf -d 可看到。Full RELRO 下 .got.plt 常被合并进 .got、可能不再以独立节存在（排除 C）。checksec 实际就是自动读这些信息来输出 Full/Partial RELRO 的（排除 D）。实战意义：Full RELRO 不能改 GOT 篡改执行流，但仍可读 GOT 泄露 libc（12-01 Q1 考过综合决策）；本题补的是'如何用 readelf 精确判定 RELRO 等级'的工具层判断，与 checksec 结论互相印证。"
+    },
+    {
+      "id": "q2",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "pwntools 中 ELF 对象提供三个最常用的地址字典：______ 存放函数调用跳板地址（用于调用程序内已导入的 libc 函数）、______ 存放 libc 函数真实运行时地址的表项（用于泄露 libc 基址）、______ 是所有符号的地址簿（用于查找程序自定义函数如 main）。要在 ROP 中调用程序内的 puts，取地址用 elf.______['puts']；要泄露 libc，读取的目标表项是 elf.______['puts']。（每空填属性名）",
+      "answer": [
+        "plt;got;symbols;plt;got",
+        "plt，got，symbols，plt，got"
+      ],
+      "explanation": "这是 pwntools 写 exploit 的基础三件套：elf.plt 是 PLT 桩地址簿（调用函数用，如 p64(elf.plt['puts'])）；elf.got 是 GOT 表项地址簿（泄露用，把 elf.got['puts'] 传给 puts/write 读出其运行时真实值）；elf.symbols 含所有符号（包括程序内自定义函数，如 elf.symbols['main']、elf.symbols['backdoor']），PIE 未开时这些是绝对地址，PIE 开启后是相对基址的偏移需加上程序基址。注意区分：elf.plt['puts'] 是程序内固定的跳板地址（调用入口），elf.got['puts'] 是存放 libc 真实地址的内存位置（泄露目标），两者不要搞混。最近几天考了泄露对象选择（11-30 Q5）和泄露输出函数对比（12-01 Q6），本题补的是'用哪个属性取地址'的 pwntools 侧基础，是写 ret2libc 第一行代码就要用到的。"
+    },
+    {
+      "id": "q3",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "GDB 调试时，给被调试程序指定命令行参数用 ______ 命令（参数含空格需加引号），查看当前已设置的参数用 ______；若程序从标准输入读取数据，可用 ______ 文件名 的方式把文件内容重定向为程序的标准输入（替代手动输入，便于复现）。",
+      "answer": [
+        "set args;show args;run <",
+        "set args，show args，run <"
+      ],
+      "explanation": "`set args arg1 'arg with space'` 设置命令行参数，参数会在下次 run 时生效；`show args` 显示当前设置的参数，便于确认没写错；`run < input.txt` 把文件内容作为 stdin 喂给程序（也可写成 `r < input.txt`），对'输入数据复杂、含特殊字符/换行、或需反复复现同一 payload'的场景非常有用——直接把 payload 写进文件再重定向，避免终端转义问题。注意 set args 只影响命令行参数，不影响 stdin；改完参数要重新 run 才生效。本题与 12-01 的 x 命令（看内存）、11-24 的 attach/条件断点互补：那些是'看/停'，本题是'喂输入'，三者配合才能完整复现一次崩溃。"
+    },
+    {
+      "id": "q4",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "分析一个 strip 过（符号表被移除）、函数列表里找不到 main 的 ELF 时，下列定位 main 函数的方法中错误的是？",
+      "options": [
+        "从入口 _start 入手：_start 会调用 __libc_start_main，其第一个参数就是 main 的地址；在反汇编中找到该 call，看传给 rdi（64 位）的 lea/立即数指向哪个函数，那就是 main",
+        "打开函数列表（Ctrl+F3），对未 strip 的程序可直接在列表里搜 main 符号；strip 后则需靠上述方法或字符串交叉引用辅助",
+        "用 Tab 键在反汇编与伪代码视图间切换、用 G 键跳转到指定地址——这些是查看/导航操作，配合 _start 定位法使用",
+        "只要在字符串窗口（Shift+F12）搜索 'main' 并对结果按 X 交叉引用，就一定能定位到 main 函数"
+      ],
+      "answer": 3,
+      "explanation": "D 错误：strip 会移除符号表，'main' 作为符号名不再存在；而且程序运行时通常不会有字面字符串 'main'（除非源码里显式输出过），所以搜 'main' 字符串往往一无所获，更不能保证定位到 main。定位 strip 程序 main 最可靠的方法是 A：_start 最终调用 __libc_start_main(main, argc, argv, ...)，64 位下第一个参数通过 rdi 传递，找到 `lea rdi, [main]` 或 `mov rdi, xxx` 即得 main 地址。B、C 正确：未 strip 时 Ctrl+F3 函数列表直接搜符号；Tab 切换反汇编/F5 伪代码、G 跳转地址是配套的查看操作。11-29 曾从 _start 找 main 一笔带过，本题专门考 strip 场景下的定位思路，并辨析'字符串搜 main'这个常见误区。"
+    },
+    {
+      "id": "q5",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "格式化字符串",
+      "question": "利用格式化字符串漏洞做任意地址写时，%n、%hn、%hhn 是核心格式说明符。关于 %hhn，下列说法正确的是？",
+      "options": [
+        "%hhn 把'截至当前已输出的字符数'的最低 1 字节，写入对应参数指向的地址；改写一个 8 字节地址通常需分 8 次写（每次 1 字节），最稳妥",
+        "%hhn 一次写入 4 字节（一个 int）",
+        "只有 %hhn 能用于格式化字符串写，%n 不能写",
+        "%hhn 写入的是参数本身的值，而不是参数所指向地址处的内容"
+      ],
+      "answer": 0,
+      "explanation": "这一系列格式说明符都把'printf 截至当前已经输出的字符总数'写到指定位置：%n 写 4 字节（int）、%hn 写 2 字节（short）、%hhn 写 1 字节（unsigned char）。写入位置是'对应参数指向的地址'，不是参数值本身（排除 D），因此必须让第 N 个参数正好是你想写的目标地址。改写 8 字节 GOT 表项时，用 %hhn 逐字节写最稳：用 %c 调整已输出字符数到目标字节值，再 %N$hhn 落盘，分 8 次写完（也可用 %n 一次写 4 字节低 4 位，但中间字节含 0x00 时需特殊处理）。11-30 Q4 考了如何确定格式化串的栈偏移 offset（利用的第一步），本题考 offset 确定后'用哪个说明符写、写多少字节'，两者衔接构成格式化字符串写的基础。"
+    },
+    {
+      "id": "q6",
+      "type": "fill",
+      "difficulty": "medium",
+      "topic": "libc地址泄露",
+      "question": "64 位程序中，已泄露得到 puts 的运行时真实地址 leak（用 u64 解析为整数），已知所用 libc 中 puts 的偏移为 off_puts（即 libc.sym['puts']）。则 libc 基址 base = ______；基址确定后，system 的运行时地址 = base + ______；字符串 '/bin/sh' 的运行时地址 = base + ______（pwntools 中取该偏移的写法是 next(libc.search(b'/bin/sh'))）。64 位 libc 地址的最高字节固定为 ______，接收泄露数据时可据此校验解析是否正确。",
+      "answer": [
+        "leak - libc.sym['puts'];libc.sym['system'];next(libc.search(b'/bin/sh'));0x7f",
+        "leak - libc.sym['puts']，libc.sym['system']，next(libc.search(b'/bin/sh'))，0x7f",
+        "leak-off_puts;libc.sym['system'];next(libc.search(b'/bin/sh'));0x7f"
+      ],
+      "explanation": "这是 ret2libc 的核心算术，每一步都不能错：① base = leak - libc.sym['puts']（泄露地址减去该符号在 libc 内的固定偏移，得到模块基址；libc ASLR 是模块整体平移，偏移不变）；② system 运行时地址 = base + libc.sym['system']；③ '/bin/sh' 运行时地址 = base + next(libc.search(b'/bin/sh'))，search 返回一个迭代器，next 取第一个匹配地址，加 base 得运行时地址；④ 64 位 libc 映射在 0x7f 开头的高地址区域，最高字节恒为 0x7f（32 位则是 0xf7），若 recv 解析出的地址最高字节不是 0x7f，说明接收/字节序出错，需排查。常踩的坑：libc 版本选错导致偏移全错（12-01 Q2 考了无附件时如何锁定版本）；puts 遇 0x00 截断导致收到不足 8 字节，需 ljust(8, b'\\x00') 补齐再 u64（12-01 Q6 考过）。把偏移算对、字节解析对，ret2libc 就成功了一大半。"
+    },
+    {
+      "id": "q7",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "ROP链构造",
+      "question": "64 位程序构造 ROP 链时，若程序内缺少 pop rdx / pop rsi 等传参 gadget（例如想调 write(1, got, 8) 却凑不齐 rdi=1、rsi=got、rdx=8 三个参数），常用的补救技术是 ret2csu。关于 ret2csu，下列说法正确的是？",
+      "options": [
+        "利用 __libc_csu_init 中的两段通用 gadget：第一段 pop rbx/rbp/r12/r13/r14/r15 控制寄存器，第二段把 r13→edi、r14→rsi、r15→rdx 并 call [r12+rbx*8]，从而可控地设置三个参数并调用 r12 指向的函数指针",
+        "ret2csu 用来绕过 Canary 保护",
+        "ret2csu 用来泄露 libc 基址",
+        "ret2csu 可以关闭程序的 NX 保护"
+      ],
+      "answer": 0,
+      "explanation": "ret2csu 是 64 位 ROP 缺传参 gadget 时的标准补救，利用几乎所有动态链接程序都存在的 __libc_csu_init（简称 csu）函数中的通用 gadget：第一段（常称 pop gadget）`pop rbx; pop rbp; pop r12; pop r13; pop r14; pop r15; ret` 可把任意值装入 r12~r15；第二段（常称 mov/call gadget）执行 `mov rdx, r15; mov rsi, r14; mov edi, r13d; call [r12 + rbx*8]`——于是 r13→edi、r14→rsi、r15→rdx 三个参数可控，且 call 的目标由 r12 指向的函数指针决定（rbx 通常置 0，即 call [r12]）。把 r12 设为某个函数的 GOT 地址就能调用该函数。典型用途：缺 pop rdx 时用它凑 write 的 rdx=8 泄露 libc。B/C/D 均与 ret2csu 无关：Canary 靠泄露/爆破绕过，libc 靠泄露 GOT，NX 靠 ret2mprotect/内核手段。11-28 在栈迁移参数布置中提过 ret2csu 一笔，本题专门讲清它的两段 gadget 与参数映射关系，是 64 位 ROP 必备知识。"
+    },
+    {
+      "id": "q8",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "格式化字符串",
+      "question": "某 64 位程序开启了 Canary，同时存在 printf(buf) 格式化字符串漏洞（buf 在栈上，已确定格式化串偏移）。请说明如何利用格式化字符串泄露栈上的 Canary，从而在后续栈溢出时把正确的 Canary 填回、绕过校验。给出关键思路、识别 Canary 的特征，以及泄露后如何在 payload 中还原。",
+      "answer": "核心思路：Canary 存放在当前函数栈帧的 [rbp-0x8] 处（函数 prologue 从 TLS 拷入），而格式化字符串漏洞能按参数序号读栈上的任意值——只要找到 Canary 在第几个参数位置，就能用 %N$p 把它读出来，之后在溢出 payload 的对应偏移处填回这个正确值，Canary 校验就不会触发。\n\n关键步骤：\n1. 确定格式化串偏移（11-30 Q4）：发 'AAAA' + 若干 %p，找到 0x41414141 出现的位置，即输入串起始的参数序号。\n2. 识别 Canary 的位置：Canary 的最低字节恒为 0x00（这是它的标志性特征——为了让 strcpy/gets 等字符串函数遇 0 停止，无法顺带覆盖 Canary）。因此泄露一串栈上的 %p 值时，那个'以 00 结尾的 8 字节值'通常就是 Canary（注意区分其他恰好低字节为 0 的值，可结合 Canary 位于返回地址正下方 [rbp-0x8] 的位置关系判断）。\n3. 精确读出：用 %N$p 直接读取第 N 个参数（N = 输入串偏移 + Canary 相对输入串的栈偏移），或循环递增 N 逐个 %p 输出，锁定 Canary 所在序号。\n4. 解析：去掉前缀 '0x'，用 int(leaked, 16) 得到整数，再 p64 打包。\n5. 还原到 payload：设 buf 到 saved Canary 的距离为 offset_canary，则 payload = b'A'*offset_canary + p64(canary) + b'B'*(offset_ret - offset_canary - 8) + [返回地址/ROP 链]，使 Canary 槽被正确值覆盖，校验通过，继续覆盖返回地址 getshell。\n\n要点：\n- Canary 每次进程启动重新随机生成，必须在同一次运行（同一个连接）内先泄露再溢出，不能跨连接复用。\n- 最低字节 0x00 既是识别标志，也意味着若用字符串输出泄露时可能被截断——用 %p（按十六进制数输出）而非 %s 泄露 Canary，可避免 0x00 截断。\n- 与 11-26 的'逐字节爆破 Canary'互补：格式化字符串是'一次读出完整 Canary'，爆破是'逐字节试错'；有格式化字符串漏洞时优先用泄露，更快更稳。\n- 若同时存在栈溢出和格式化字符串，常组合为：格式化泄露 Canary + libc → 栈溢出 ret2libc，这是菜单题的经典套路。",
+      "explanation": "格式化字符串泄露 Canary 是'格式化串 + 栈溢出'组合题的标准起手式——先用 %p 把栈上的 Canary 读出来（靠最低字节 0x00 识别），再在溢出 payload 里填回正确值绕过校验，从而能继续覆盖返回地址。11-26 考了没有格式化串时的逐字节爆破法，11-30 考了格式化串偏移的确定方法，本题把两者衔接起来：会定偏移、会识别 Canary 的 0x00 特征、会在 payload 中还原，是组合题的关键一环。强调同连接内泄露+利用（Canary 每次随机），以及用 %p 而非 %s 避免截断。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "堆利用",
+      "question": "某 64 位菜单题（glibc 2.31，tcache 机制正常工作）存在 off-by-null：向 chunk 写入数据时，会在缓冲区末尾多写一个字节 0x00，恰好覆盖下一相邻 chunk 的 size 字段最低字节（即清除其 PREV_INUSE 位）。请说明如何利用 off-by-null 构造 chunk 重叠（overlapping chunks），并进一步实现'泄露 libc 地址'或'任意分配'的思路。给出关键布局与步骤，以及必须满足的校验条件。",
+      "answer": "off-by-null（又称 poison null byte）的核心：只能把某个字节改成 0x00，威力虽小，但若精确布置让被清零的正好是某 chunk size 的 PREV_INUSE 位（bit0），就能欺骗 glibc 认为'前一 chunk 是空闲的'，从而在 free 时触发向前合并（backward consolidation），制造 chunk 重叠。\n\n经典布局（从低地址到高地址三个相邻 chunk A / B / C）：\n- A：辅助块，用于在 B 的末尾区域布置数据；\n- B：受害者，其 size 字段的 PREV_INUSE 位会被 off-by-null 清零；\n- C：触发块，先 free 进 unsorted bin，使其 fd/bk 指向 main_arena（libc 地址）。\n\n关键步骤：\n1. 先 free C 进 unsorted bin：填满对应大小类的 tcache（连续 free 7 个同大小），再 free C → C 落入 unsorted bin，C 的 fd/bk = &main_arena 相关（libc 地址）。\n2. 触发 off-by-null：向 B 写入数据，溢出的那个 0x00 字节正好落在 C 的 size 最低位，把 C->size 的 PREV_INUSE 位清 0（C->size &= ~1）。glibc 因此认为 C 的前一 chunk（即 B）是空闲的。\n3. 伪造 prev_size：在 B 的末尾（紧接 C 之前）写入 prev_size = B 的实际大小，使 glibc 校验通过——free C 时会检查 `C 前方偏移 prev_size 处` 的 chunk，要求该 chunk 的 size == prev_size（即 `chunksize(prev_chunk) == C->prev_size`），所以必须保证 B 的大小与伪造的 prev_size 一致。\n4. free C：glibc 见 PREV_INUSE=0，按 prev_size 找到'前一空闲块'起始，执行 unlink 把 B 和 C 合并成一个大块，挂入 unsorted bin。但此时 B 仍被程序视为'已分配'（程序侧记录还在）——于是出现重叠：同一块物理内存既属于程序持有的 B，又属于 unsorted bin 中的大块。\n5. 利用重叠：\n   - 泄露 libc：malloc 出那个大块，其数据区覆盖了原 C 的 fd/bk（libc 地址），读出来即得 main_arena 地址，减去固定偏移得 libc 基址。\n   - 任意分配：若重叠区域落在 tcache 链表中，可通过大块的写原语篡改某 free chunk 的 fd（结合 safe-linking，12-01 Q9），实现 tcache poisoning 让 malloc 返回任意地址。\n\n必须满足的校验条件：\n- 被 off-by-null 清零的必须恰好是 PREV_INUSE 位：要求 B 的用户数据区末尾正好挨着 C 的 size 字段，且写入长度精确算出那个溢出字节落在 C->size 的最低字节。\n- prev_size 伪造必须与 B 的真实大小一致，否则 free 时 `chunksize(p) != prev_size(next)` 校验失败崩溃。\n- 合并后的大小、对齐必须合法，否则 unsorted bin 链表操作报错。\n- glibc 2.29+ 对 unsorted bin 合并有额外完整性检查（如 prev_chunk 不可超出 arena 范围），布局需在合法堆区内。\n\n关键要点：\n- off-by-null 比 off-by-one（可写任意 1 字节）弱，只能写 0，利用门槛在于'精确布置让 0 落在 PREV_INUSE 位'。\n- 它制造的 chunk 重叠是后续任意原语的基础：重叠后既有'程序可写的视图'又有'glibc bin 视图'，写一侧就能影响另一侧。\n- 与 12-01 的 tcache poisoning（改 fd 需 UAF）、11-30 的 House of Spirit（伪造 chunk 需任意 free）对比：off-by-null 是另一条获得重叠/任意写的路径，依赖的是'边界一字节溢出'而非 UAF 或任意 free。",
+      "explanation": "off-by-null 是堆漏洞中'溢出字节极小但危害极大'的典型：只能写一个 0x00，但若让它落在相邻 chunk size 的 PREV_INUSE 位，配合伪造 prev_size，就能在 free 时触发向前合并，制造程序视图与 glibc bin 视图重叠的 chunk。重叠后既可读出 libc 地址（unsorted bin 的 fd/bk），又可改写链表实现任意分配。最近 7 天考了 tcache poisoning（12-01）、House of Spirit（11-30）、unsorted bin attack（11-30），但都没涉及 off-by-null 这条'边界溢出 → 重叠'的经典路线；本题补上它的布局、触发条件与校验要点，是堆利用从'会改 fd'到'会制造重叠原语'的进阶。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "IO_FILE",
+      "question": "在没有可用输出函数（或输出受限）、但能通过堆溢出/UAF 篡改 libc 中全局结构体的场景下，常通过篡改 _IO_2_1_stdout_ 来泄露 libc 地址。请说明其原理：为什么修改 stdout 的 flags 与 _IO_write_base/_IO_write_ptr 等字段，能让程序在下次正常输出时打印出 libc 中的数据？要泄露的目标 libc 地址位于 stdout 的哪个字段？给出关键思路。",
+      "answer": "_IO_2_1_stdout_ 是 libc 数据段中的一个全局 _IO_FILE 结构体，代表标准输出流。程序调用任何输出函数（puts/printf/write 等）最终都会操作这个结构体，依据其内部字段决定'从哪里输出、输出到哪里、输出多少'。如果攻击者能篡改这个结构体的字段，就能劫持'下次输出'的数据源，让它把 libc 中的内容当作输出缓冲区打印出来——从而泄露 libc 地址。\n\n原理：stdout 的输出遵循 _IO_file_overflow / _IO_file_xsputn 的逻辑，核心字段：\n- _flags（偏移 0x00）：控制流的读写模式。正常 stdout 的 flags 含 _IO_NO_WRITES 等位，篡改时需调整（经典值如 0xfbad1800），使其进入'写'分支并按缓冲区指针输出。\n- _IO_write_base（写缓冲区起始）、_IO_write_ptr（写缓冲区当前末尾）：实际输出内容是 [_IO_write_base, _IO_write_ptr) 区间的数据。\n- _IO_read_ptr / _IO_read_end / _IO_read_base：读相关指针，也会影响刷新逻辑。\n- _vtable（偏移约 0xd8，依版本）：指向 libc 中的 _IO_file_jumps 虚函数表，这本身就是一个 libc 地址。\n\n利用步骤：\n1. 获得向 stdout 结构体写字段的原语（堆溢出覆盖到 stdout，或 tcache poisoning/任意分配让 malloc 返回 stdout 附近，再 edit 写入）。注意 Full RELRO 下 stdout 所在的数据段仍可写（RELRO 只保护 GOT，不保护普通数据段）。\n2. 篡改 flags 去掉读限制、置为写模式；把 _IO_write_base 设为想要泄露的 libc 地址，把 _IO_write_ptr 设为更远的地址（扩大泄露范围）；并按需设置 _IO_read_ptr 等使刷新逻辑走到写分支。\n3. 触发一次正常输出：程序的菜单打印、或任何 puts/printf 调用都会刷新 stdout → 按篡改后的 [_IO_write_base, _IO_write_ptr) 输出 → 把 libc 中的数据打印出来。\n\n泄露目标：stdout 结构体自身就位于 libc 中，其 _vtable 字段（指向 _IO_file_jumps）、或附近 _IO_list_all 链表中的指针都是 libc 地址。最常用的是泄露 stdout 的 _vtable 指针（vtable = libc 基址 + 固定偏移），或让 _IO_write_base 指向 _IO_2_1_stdout_ 内部、把整个结构体（含 vtable 字段）打印出来，拿到 vtable 值后减去其在 libc 中的固定偏移即得 libc 基址。\n\n关键要点：\n- 不需要有输出函数的'调用参数控制权'，只要程序会正常输出一次（几乎所有菜单题都会），就能借 stdout 刷新泄露——这是它在'无输出 gadget'场景下的价值。\n- 与 House of Apple 系列（11-28 考 HOA2）的关系：HOA 是'篡改 _IO_list_all / vtable 触发 abort 时的虚调用 getshell'，本题是'篡改 stdout 字段触发正常输出泄露 libc'——前者拿 shell，后者拿地址，常配合使用：先 stdout 泄露 libc，再用 HOA getshell。\n- 篡改后程序可能在输出完成后崩溃（因为 stdout 结构被破坏），所以要在崩溃前接收完泄露数据，或先泄露再 getshell。\n- 注意 glibc 版本差异：新版（2.34+）对 vtable 有校验（vtable 必须位于合法区间），单纯覆写 vtable 为任意地址会被拦；但仅改 flags 和写指针做泄露通常不受影响。",
+      "explanation": "篡改 stdout 泄露 libc 是'无可用输出函数、但有任意写/堆原语'场景下的经典信息泄露手段：借程序自身下一次正常输出，把 stdout 结构体指向的 libc 数据打印出来。核心是改 flags 进写分支、改 _IO_write_base/_IO_write_ptr 控制泄露区间，目标是 stdout 内的 _vtable 等 libc 指针。11-28 考了 House of Apple 2（用 vtable 篡改触发 abort getshell），11-30/12-01 提了 FSOP 衔接，但都没展开'如何用 stdout 做泄露'这一前置步骤；本题补上这块拼图，并辨析 stdout 泄露（拿地址）与 HOA（拿 shell）的分工。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "格式化字符串",
+      "question": "某 64 位程序开启 NX、Partial RELRO（.got.plt 可写），存在 printf(buf) 格式化字符串漏洞，buf 在栈上且已确定偏移；程序无栈溢出，但有菜单循环（会反复调用输入函数）。请说明如何仅用格式化字符串（不依赖栈溢出）完成完整 getshell：泄露 libc → 篡改 GOT → 触发执行。给出关键步骤、64 位下地址含 0x00 的截断问题如何处理，以及分次写的实现思路。",
+      "answer": "这是纯格式化字符串 getshell 的完整链：利用格式化字符串既做'任意读'（泄露 libc）又做'任意写'（改 GOT），最后借程序正常调用被改的函数触发 system。Partial RELRO 下 .got.plt 可写是前提（Full RELRO 下此路不通，得改走 FSOP/栈迁移）。\n\n步骤一：泄露 libc（任意读）\n1. 用 %N$p 读栈上返回地址区域，或直接 %N$s 读某个已绑定函数的 GOT 表项。优先选'菜单运行中必定已调用过'的函数（如 printf/puts/atoi，11-30 Q5 考过延迟绑定时机），其 GOT 已是 libc 真实地址。\n2. 也可泄露栈上的 __libc_start_main+xxx 返回地址（main 的返回地址常指向 __libc_start_main 内部），减去对应偏移得 libc 基址。\n3. 算 base 后取 system 偏移（Day 015 Q6 的算术）。\n\n步骤二：篡改 GOT（任意写）\n目标：把某个'会被反复调用'的函数的 GOT 表项改成 system。最常用目标是 atoi（菜单题输入转换几乎必调）或 printf/puts——改完后让它的参数变成 '/bin/sh' 即可。\n分次写实现（以改 atoi@got 为 system 为例）：\n1. 64 位地址 8 字节，用 %hhn 逐字节写（Day 015 Q5）：每次写 1 字节，共 8 次。也可用 %n 一次写 4 字节低 32 位，再处理高 32 位，但逐字节最稳。\n2. 每字节的写入值：设 system 地址的第 i 字节为 v_i，用 %c 输出若干字符使'已输出字符总数' ≡ v_i (mod 256)，再用 %N$hhn 把该值写到 atoi@got + i 处。\n3. 在格式化串中布置目标地址：需要 atoi@got、atoi@got+1、...、atoi@got+7 共 8 个地址分别位于格式化串参数的指定位置（按偏移排布）。\n\n64 位地址含 0x00 的截断处理（关键难点）：\n- 64 位地址最高字节恒为 0x00。若把地址放在格式化串首部，printf 会把 0x00 当字符串结束符，导致后面的格式说明符全部失效。\n- 解决：把 8 个目标地址放在格式化串的'尾部'，格式控制串（%c/%hhn）放在前面；因为 printf 是按格式说明符驱动的，控制串解析完才会去读尾部的地址参数，0x00 截断不影响前部控制串。排布时确保地址对应的参数序号与 %N$hhn 中的 N 一致。\n- 另一种技巧：partial overwrite——只改 GOT 的低 2~3 字节（因为 libc 高位不变，且 system 与原函数地址高位往往相同），减少写次数和 0x00 问题；但 ASLR 使 libc 基址高位随机，必须先泄露确认高位一致才能部分写，否则应全 8 字节写。\n\n步骤三：触发执行\n1. GOT 改完后，程序下一次调用 atoi（处理菜单输入）时，实际跳到 system。\n2. 此时 atoi 的'参数'就是用户输入的字符串——所以发送 '/bin/sh'（或 'sh'）作为菜单输入，atoi('/bin/sh') 实际变成 system('/bin/sh') → getshell。\n3. 若是改 printf/puts 的 GOT，则要让下一次该函数调用时其参数恰好是 '/bin/sh'（可控输入）。\n\n关键要点与易错点：\n- 同一次连接内完成：泄露的 libc 基址、改的 GOT 都只对当前进程有效，不能跨连接。\n- 分次写时每一步的'已输出字符数'要精确累加，可用 pwntools 的 fmtstr_payload 自动生成（它会计算 %c 数量与排布），但要理解其原理才能调试。\n- 改 GOT 期间程序可能因输出异常而行为怪异，保持接收逻辑稳健；必要时先写完再触发。\n- 与有栈溢出场景对比：格式化字符串链不依赖覆盖返回地址，纯靠'读 + 写 GOT + 正常调用触发'，是 Partial RELRO 下的独立 getshell 路线；若同时有栈溢出，通常栈溢出 ret2libc 更简单，格式化字符串仅用于泄露。\n- pwntools 便捷工具：`fmtstr_payload(offset, {addr: value}, write_size='byte')` 可自动生成逐字节写的 payload，write_size 可选 byte/short/int 控制一次写的字节数。",
+      "explanation": "纯格式化字符串 getshell 是 Partial RELRO 下的一条完整独立路线：用 %N$p/%N$s 泄露 libc，用 %hhn 逐字节改 GOT（把 atoi 等高频函数改成 system），最后借程序正常调用触发。核心难点是 64 位地址最高字节 0x00 导致的截断——必须把目标地址放在格式控制串之后，或用 partial overwrite 减少写字节数。11-30 考了确定偏移（第一步的基础）、Day 015 Q5 考了 %hhn 写的原理，本题把'泄露 → 改 GOT → 触发'串成完整链，并讲清 64 位截断处理与分次写实现，是格式化字符串从'会单个原语'到'会完整利用'的综合题。"
+    }
+  ]
+}
