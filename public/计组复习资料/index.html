@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="计算机系统与组成原理 · 期末冲刺讲义，提供 HTML 在线阅读与 PDF 下载。">
+  <title>计组复习资料 · 计算机系统与组成原理期末冲刺</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f6f6;
+      --panel: #fcfcfc;
+      --panel-hover: #ffffff;
+      --text: #222222;
+      --muted: #5c5c5c;
+      --faint: #707070;
+      --border: #e3e3e3;
+      --accent: hsl(258, 88%, 66%);
+      --accent-soft: rgba(129, 84, 245, 0.10);
+      --shadow: 0 0 6px rgba(195, 197, 213, 0.4), 0 0 2px rgba(195, 197, 213, 0.2);
+      --radius: 8px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #262626;
+        --panel: #212121;
+        --panel-hover: #242424;
+        --text: #ffffff;
+        --muted: #b3b3b3;
+        --faint: #999999;
+        --border: #2a2a2a;
+        --accent: hsl(257, 88.88%, 70.95%);
+        --accent-soft: rgba(139, 106, 247, 0.14);
+        --shadow: 0 0 0 1px rgba(142, 148, 188, 0.12);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei",
+        system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .page {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 3rem 1.5rem 4rem;
+    }
+
+    .breadcrumb {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.82rem;
+      color: var(--faint);
+      margin-bottom: 2.5rem;
+    }
+
+    .breadcrumb a {
+      color: var(--muted);
+      text-decoration: none;
+      border-bottom: 1px dashed currentColor;
+      padding-bottom: 1px;
+      transition: color 0.2s ease;
+    }
+
+    .breadcrumb a:hover {
+      color: var(--accent);
+    }
+
+    .hero {
+      margin-bottom: 2.5rem;
+    }
+
+    .eyebrow {
+      margin: 0 0 0.75rem;
+      font-size: 0.72rem;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(2rem, 5vw, 2.6rem);
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+      font-weight: 650;
+    }
+
+    .subtitle {
+      margin: 0.7rem 0 0;
+      font-size: 1.02rem;
+      color: var(--muted);
+    }
+
+    .lede {
+      margin: 1.25rem 0 0;
+      max-width: 62ch;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1.15rem;
+    }
+
+    .card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      padding: 1.4rem 1.5rem 1.35rem;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      color: inherit;
+      text-decoration: none;
+      overflow: hidden;
+      transition: transform 0.2s ease, border-color 0.2s ease,
+        box-shadow 0.2s ease, background 0.2s ease;
+    }
+
+    .card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 2px;
+      background: var(--accent);
+      transform: scaleX(0);
+      transform-origin: left;
+      transition: transform 0.25s ease;
+    }
+
+    .card:hover,
+    .card:focus-visible {
+      transform: translateY(-3px);
+      border-color: var(--accent);
+      background: var(--panel-hover);
+      outline: none;
+    }
+
+    .card:hover::before,
+    .card:focus-visible::before {
+      transform: scaleX(1);
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.12rem 0.55rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+    }
+
+    .meta {
+      font-size: 0.78rem;
+      color: var(--faint);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .card h2 {
+      margin: 0;
+      font-size: 1.16rem;
+      font-weight: 600;
+      line-height: 1.4;
+    }
+
+    .card p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      margin-top: 0.35rem;
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: var(--accent);
+    }
+
+    .cta svg {
+      width: 14px;
+      height: 14px;
+      transition: transform 0.2s ease;
+    }
+
+    .card:hover .cta svg {
+      transform: translateX(4px);
+    }
+
+    .page-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-top: 3.5rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
+      font-size: 0.8rem;
+      color: var(--faint);
+    }
+
+    .page-footer a {
+      color: var(--muted);
+      text-decoration: none;
+      border-bottom: 1px dashed currentColor;
+      padding-bottom: 1px;
+      transition: color 0.2s ease;
+    }
+
+    .page-footer a:hover {
+      color: var(--accent);
+    }
+
+    @media (max-width: 480px) {
+      .page {
+        padding: 2rem 1.1rem 3rem;
+      }
+
+      .breadcrumb {
+        margin-bottom: 1.75rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <nav class="breadcrumb" aria-label="位置">
+      <a href="https://aerelin.github.io/">Aerelin</a>
+      <span aria-hidden="true">/</span>
+      <span>计组复习资料</span>
+    </nav>
+
+    <header class="hero">
+      <p class="eyebrow">Computer Organization</p>
+      <h1>计组复习资料</h1>
+      <p class="subtitle">计算机系统与组成原理 · 期末冲刺讲义</p>
+      <p class="lede">
+        覆盖数据表示、运算器、存储层次、指令系统、CPU 流水线与总线等核心考点的冲刺梳理。
+        HTML 版适合在线翻阅，PDF 版适合打印与离线保存。
+      </p>
+    </header>
+
+    <section class="cards" aria-label="资料列表">
+      <a class="card" href="计算机系统与组成原理_期末冲刺讲义.html">
+        <span class="card-top">
+          <span class="badge">HTML</span>
+          <span class="meta">在线浏览 · 119 KB</span>
+        </span>
+        <h2>期末冲刺讲义 · 网页版</h2>
+        <p>自适应排版，手机与电脑均可阅读，适合边看边查、快速跳转知识点。</p>
+        <span class="cta">
+          打开讲义
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+        </span>
+      </a>
+
+      <a class="card" href="计算机系统与组成原理_期末冲刺讲义.pdf" download>
+        <span class="card-top">
+          <span class="badge">PDF</span>
+          <span class="meta">下载 · 3.8 MB</span>
+        </span>
+        <h2>期末冲刺讲义 · PDF 版</h2>
+        <p>固定版式，适合打印成册或在离线设备上复习，排版与网页版内容一致。</p>
+        <span class="cta">
+          下载 PDF
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12"/><path d="m6 12 6 6 6-6"/><path d="M4 20h16"/></svg>
+        </span>
+      </a>
+    </section>
+
+    <footer class="page-footer">
+      <a href="https://aerelin.github.io/">← 返回博客首页</a>
+      <span>整理于 2026-12-02 · Aerelin</span>
+    </footer>
+  </main>
+</body>
+</html>
