@@ -1,0 +1,157 @@
+{
+  "date": "2026-12-03",
+  "title": "Pwn 每日一练 · Day 016",
+  "topics": [
+    "保护机制",
+    "pwntools",
+    "GDB调试",
+    "IDA逆向",
+    "栈溢出",
+    "ROP链构造",
+    "堆利用",
+    "shellcode",
+    "libc地址泄露",
+    "内核利用基础"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "保护机制",
+      "question": "某 64 位程序开启了 PIE（checksec 显示 PIE enabled），通过漏洞泄露到了 main 函数的运行时绝对地址 leak_main，且已知该程序未 strip，elf.symbols['main'] = 0x1234（PIE 下该值是相对基址的偏移）。要计算程序运行时的基址 code_base，下列做法正确的是？",
+      "options": [
+        "code_base = leak_main（PIE 下泄露到的地址就是基址）",
+        "code_base = leak_main - 0x1234，即泄露地址减去 main 在程序内的固定偏移；之后 elf.plt['puts']、elf.got['puts'] 等运行时地址都要加上 code_base 才是真实地址",
+        "code_base = leak_main + 0x1234",
+        "PIE 开启时无法通过泄露单个地址算出基址，必须泄露多个地址交叉验证"
+      ],
+      "answer": 1,
+      "explanation": "PIE 是模块整体平移：程序内所有符号（函数、PLT、GOT、变量）共享同一个随机基址，符号之间的相对偏移固定不变。所以泄露任意一个已知符号的运行时绝对地址，减去该符号的固定偏移，即得基址：code_base = leak_main - elf.symbols['main']。基址确定后，程序内所有地址 = 基址 + 对应偏移：运行时 plt 地址 = code_base + elf.plt['puts']，运行时 got 地址 = code_base + elf.got['puts']。A 错：泄露到的是 main 的绝对地址不是基址；C 错：偏移应减不是加；D 错：泄露一个已知符号即可，无需多个。注意：PIE 未开时 elf.symbols['main'] 直接是绝对地址、无需加基址；PIE 开启时它是偏移。泄露 main 地址的常见手段：格式化字符串 %p 读栈上 main 的返回地址、或栈溢出时读出返回地址区域。与 11-29（ASLR/PIE 概念关系）、12-02 Q6（libc 基址计算）互补：本题考的是'程序自身 PIE 基址'的计算，而非 libc 基址。"
+    },
+    {
+      "id": "q2",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "pwntools 中接收程序输出有多个常用函数：______ 接收最多 n 字节（有多少收多少，不满 n 也立即返回，适合精确读取固定长度泄露）、______ 接收一行（直到遇到换行符）、______ 一直接收直到出现指定字符串 s（返回包含 s 及之前的内容，常用于等菜单提示符）、______ 接收直到对端关闭连接（EOF），适合程序一次性输出完就退出的场景。精确读取泄露的 8 字节地址时优先用 ______。",
+      "answer": [
+        "recv(n);recvline;recvuntil(s);recvall;recv",
+        "recv(n)，recvline，recvuntil(s)，recvall，recv"
+      ],
+      "explanation": "四个接收函数的行为差异是写 exploit 的基础：① recv(n) 最多读 n 字节，程序输出多少就返回多少（可能少于 n），不等待换行，适合精确读取固定长度的泄露数据（如泄露的 8 字节地址用 recv(8)）；② recvline() 读到换行符为止，适合按行输出的菜单/提示（返回值通常含末尾 \\n，需 strip）；③ recvuntil(s) 读到指定字符串出现为止，返回 s 及之前的全部内容，适合等待某个标志（如 '>> ' 菜单提示符）后再发输入；④ recvall() 一直读到对端关闭连接（EOF），适合程序把 flag 一次性输出完就退出的场景。易错点：① 泄露地址时若用 recvline 而地址中间含 0x00 会被 puts 提前截断，用 recv(8) 更稳；② recvuntil 返回的内容包含 s 本身，解析时要注意去掉；③ 接收要及时，否则缓冲区满可能丢数据。与 11-29 考的 send/sendline（发送侧）互补：本题考接收侧，收发都掌握才能稳定交互。"
+    },
+    {
+      "id": "q3",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "调试一个循环调用某函数（如菜单题反复调用 read）的程序时，想只在某次调用满足特定条件时才停下（例如 rdi 等于某个特定地址、或恰好是第 5 次调用），并在停下后自动打印若干寄存器再继续运行。应使用的 GDB 功能组合是？",
+      "options": [
+        "普通断点 b *addr 配合 continue 手动反复跳过",
+        "条件断点 b *addr if <条件表达式>（如 if $rdi == 0x401234，或借助便利变量 if $count++ == 5），并可用 commands N ... end 为断点 N 指定触发时自动执行的命令序列（如 print/x $rax; continue）",
+        "只能用 watch 观察点，断点不能加条件",
+        "GDB 不支持条件断点，必须改源码重新编译"
+      ],
+      "answer": 1,
+      "explanation": "条件断点 `b *地址 if 条件` 让 GDB 每次执行到该地址时先判断条件，只有条件为真才真正停下，极大减少手动 continue 的次数——菜单题循环里想断在'第 N 次'或'rdi 为某值'时非常有用。条件可用寄存器（$rdi/$rax）、内存（*0xaddr）、便利变量（如 `b *addr if $count++ == 5`，GDB 自动计数）等。`commands 断点号` 进入命令编辑模式，输入若干命令（print、x、continue 等）以 end 结束，之后每次该断点触发都会自动执行这些命令——例如触发后自动打印泄露地址再 continue，可半自动批量收集泄露。A 效率极低（成百上千次循环手动跳）；C 错：watch 是观察内存/寄存器变化，与条件断点是不同功能，断点完全支持 if 条件；D 错：GDB 原生支持条件断点，无需改源码。这与 12-02 的 set args（喂输入）、12-01 的 x（看内存）、11-29 的 vmmap（看布局）互补：那些是'看/喂'，本题是'精确控制何时停 + 停后自动动作'，是高效调试循环程序的关键。"
+    },
+    {
+      "id": "q4",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "在 IDA Pro 中，给函数或变量重命名（让反汇编与伪代码更可读）用 ______ 键；给某条指令或数据添加注释（记录分析思路）用 ______ 键（即分号）；把一段被误识别为数据的字节转换成代码用 ______ 键；把一段数据转换成 ASCII 字符串用 ______ 键；切换反汇编视图与 F5 伪代码视图用 ______ 键。",
+      "answer": [
+        "N;;C;A;Tab",
+        "N，;，C，A，Tab"
+      ],
+      "explanation": "这些是 IDA 分析时最常用的编辑/导航热键，熟练使用能大幅提升逆向效率：① N：重命名当前光标处的函数/变量/标签，把 sub_401234 改成 vuln、var_20 改成 buf，反汇编和伪代码会同步更新；② ;（分号）：在当前位置加普通注释（显示在指令右侧），Shift+; 加可重复注释，分析时随手记录'这里是溢出点''这个参数是 size'等；③ C：把光标处的数据转换成代码（Code），常用于花指令或未 strip 干净导致反汇编断裂时，手动让 IDA 重新识别为指令；④ A：把数据转换成 ASCII 字符串，用于识别硬编码的 flag 提示、路径等；⑤ Tab：在反汇编视图（汇编）和反编译伪代码视图（F5）之间切换，看汇编确认细节、看伪代码理解逻辑，交替使用。与前面已考的 X（交叉引用）、G（跳转地址）、F5（反编译）、Shift+F12（字符串窗口）、Ctrl+F3（函数列表）、patch program（修改指令）互补，本题补全'编辑标注'类热键，是把逆向过程整理得清晰可读的基础。"
+    },
+    {
+      "id": "q5",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "栈溢出",
+      "question": "某 64 位函数开启了 Canary，其栈帧从低地址到高地址依次为：局部缓冲区 buf（占 0x20 字节）、saved Canary、saved rbp、返回地址。Canary 位于 [rbp-0x8]，返回地址位于 [rbp+0x8]。若要通过溢出覆盖返回地址，从 buf 起始到返回地址的偏移（即 padding 长度）是多少？",
+      "options": [
+        "0x20",
+        "0x28",
+        "0x30",
+        "0x38"
+      ],
+      "answer": 2,
+      "explanation": "64 位栈帧从高地址到低地址依次是：返回地址 [rbp+8]、saved rbp [rbp]、saved Canary [rbp-8]，再往下是局部变量。buf 大小 0x20 且紧贴 Canary 下方，所以 buf 起始在 rbp - 0x28 处。从 buf 起始写到返回地址，需依次覆盖：buf 本身 0x20 字节 + saved Canary 8 字节 + saved rbp 8 字节 = 0x30 字节，第 0x30 字节处才是返回地址。即 padding = 0x30，payload = b'A'*0x30 + p64(返回地址)。注意：① Canary 开启时，这 0x30 中 [rbp-8] 处的 8 字节必须填正确的 Canary 值（先泄露再填回），否则 __stack_chk_fail 校验失败；② Canary 关闭时 saved Canary 槽不被校验，但偏移计算框架相同——理解'buf / Canary / saved rbp / ret'四者的相对位置，是心算任何溢出偏移的基础，不必死记 0x30，按布局相加即可。与 12-01 的 ret2text（用 cyclic 实测偏移）互补：cyclic 是动态实测，本题是静态理解栈帧结构后心算偏移，两者互相印证。"
+    },
+    {
+      "id": "q6",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "ROP链构造",
+      "question": "64 位程序构造 ROP 链调用 system('/bin/sh') 时，地址和参数都确认正确，却在 system 内部崩溃（GDB 显示崩在 movaps 指令）。最可能的原因和解决方法是？",
+      "options": [
+        "system 地址算错了，应重新泄露 libc 基址",
+        "16 字节栈未对齐：System V ABI 要求调用函数前 rsp%16==8，从溢出点直接 ret 进 system 时对齐状态可能不满足，导致 system 内部用到 movaps 的 SSE 指令崩溃；在 system 地址正前方插入一个 ret gadget（单字节 ret）微调 rsp 即可",
+        "rdi 参数没有指向 '/bin/sh'，应检查 rdi 的值",
+        "NX 保护未关闭，system 无法执行"
+      ],
+      "answer": 1,
+      "explanation": "64 位 System V ABI 规定：函数被调用的瞬间，rsp 必须满足 rsp % 16 == 8（因为 call 指令会压入 8 字节返回地址使 rsp 减 8，进入函数时 rsp%16==0）。glibc 的 system 内部会用到 movaps 等 SSE 指令，这些指令要求操作数 16 字节对齐，若 rsp 对齐错误就会 SIGSEGV——表现就是'跳对了、参数也对，但崩在 system 内的 movaps'。从栈溢出点直接 ret 进 system 时，由于溢出覆盖了若干栈槽、rsp 的奇偶状态不确定，很可能不满足对齐。解决：在 system 地址前插入一个单字节的 ret gadget（ROPgadget 找 `ret`，地址任意），ret 会再弹出 8 字节（rsp 减 8），把对齐状态翻转一次——若原来 rsp%16==0，插一个 ret 后变为 rsp%16==8，满足要求。判断方法：GDB 在 system 入口下断，`p/x $rsp % 16`，结果应为 0x8；若是 0x0 就插一个 ret gadget 再试。A 错：地址若错会崩在取指而非 movaps；C 错：rdi 错会崩在 system 内取字符串参数而非 movaps；D 错：NX 不影响调用 libc 函数。这是 64 位 ROP 最高频的坑，12-01 ret2text 题曾把它列为失败原因之一，本题专门讲清对齐原理与 ret gadget 微调法，是写任何 64 位调用链（system/one_gadget/其他 libc 函数）都要检查的。"
+    },
+    {
+      "id": "q7",
+      "type": "fill",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "glibc 2.29+ 为 tcache 引入了防止 double free 的 key 机制：chunk 被 free 进 tcache 后，会在其用户数据区起始偏移 ______（十六进制，64 位）处写入一个 key 值（指向 tcache_perthread_struct 或线程相关标识）；当再次 free 同一个 chunk 指针时，glibc 读取该 key 与当前线程标识比较，匹配则判定为 double free 并报错。因此绕过检测的常用方法是：在两次 free 之间先 ______（让该 chunk 离开 tcache，key 失效），或者利用 UAF/edit 把该 key 字段 ______ 为非 tcache 标识的值（如 0）。",
+      "answer": [
+        "0x10;malloc 拿回该 chunk;覆写(改写成0或非tcache值)",
+        "0x10，malloc 拿回该 chunk，覆写（改写成 0 或非 tcache 标识的值）"
+      ],
+      "explanation": "glibc 2.29 起，每个 free 进 tcache 的 chunk 会在用户数据起始 +0x10 处（fd/bk 之后，原本是用户可用区域）写入一个 key，值通常是当前线程的 tcache_perthread_struct 指针，用于识别'这个 chunk 当前属于本线程的 tcache'。当程序再次 free 同一指针时，glibc 检查该 key 是否仍等于 tcache 标识——若相等说明该 chunk 已在 tcache 中、是重复释放，触发 abort。两种绕过：① 两次 free 之间先 malloc 把该 chunk 重新分配出去，取块时该 chunk 离开 tcache、key 不再有意义（下次再 free 时 key 被重新写入，检测通过）；② 利用 UAF 或堆溢出/edit 直接把 chunk 的 key 字段（+0x10 处）覆写成 0 或其他非 tcache 标识的值，使第二次 free 时比较不匹配、检测失效。注意 safe-linking（2.32+）混淆的是 fd（+0x00 处），key 在 +0x10，两者是不同字段、各自独立防护——现代 tcache 题要同时考虑 safe-linking（需堆地址泄露，12-01 考过）和 key（防 double free）。12-01 的 tcache poisoning 题提到'清除 key 绕过 double free 检测'，本题专门讲清 key 存放在哪个偏移、检测原理、两种绕过手法，是理解现代 tcache 双重防护的基础。"
+    },
+    {
+      "id": "q8",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "shellcode",
+      "question": "某 64 位程序开启 seccomp 禁止 execve 系统调用（无法 getshell），但 NX 关闭、栈可执行且已知栈地址，可用 shellcode 读 flag。此时应构造 ORW（open-read-write）shellcode。关于 x86-64 下 ORW 三个系统调用，下列说法正确的是？",
+      "options": [
+        "open 的 syscall 号是 2，read 是 0，write 是 1；参数依次走 rdi/rsi/rdx，调用号放 rax，用 syscall 指令触发；流程是 open('/flag') 拿 fd → read(fd, buf, n) 读内容 → write(1, buf, n) 输出到标准输出",
+        "open/read/write 的 syscall 号都是 1，靠参数区分",
+        "seccomp 禁止 execve 后，ORW 也无法使用，因为 open 同样被禁止",
+        "ORW 只能用 32 位 int 0x80 触发，64 位不能用 syscall 指令"
+      ],
+      "answer": 0,
+      "explanation": "x86-64 Linux 系统调用约定：调用号放 rax，前 6 个参数走 rdi/rsi/rdx/r10/r8/r9，用 syscall 指令触发（int 0x80 是 32 位的触发方式）。三个核心 syscall 号：open = 2、read = 0、write = 1（32 位下 open=5/read=3/write=4，位数不同号不同，别混）。ORW 流程：① open(rdi=文件路径地址, rsi=0 即 O_RDONLY) → rax 返回 fd；② 把返回的 fd 搬到 rdi，read(rdi=fd, rsi=buf, rdx=n) → 读入 buf；③ write(rdi=1 即 stdout, rsi=buf, rdx=n) → 输出到屏幕。关键点：① open 的参数是路径字符串地址，需把 '/flag\\0' 布置在某处（栈上或 .bss）让 rdi 指向它；② read/write 的 fd 要衔接（open 返回值在 rax，需 mov rdi, rax）；③ seccomp 通常只禁 execve（号 59），open/read/write 仍可用——这正是 ORW 的价值：禁了拿 shell，但没禁读文件写屏幕，照样能读 flag。B 错：三个调用号不同；C 错：seccomp 一般针对性禁 execve，ORW 不受影响；D 错：64 位用 syscall 指令。与 11-30 的受限 shellcode 拼接（长度/坏字符约束）互补：那题考 shellcode 怎么写进去，本题考 seccomp 场景下 shellcode 该写什么逻辑（ORW）；pwntools 可用 shellcraft.amd64.linux.cat('/flag') 直接生成 ORW shellcode。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "libc地址泄露",
+      "question": "某 64 位程序没有 puts/write/printf 等可用的输出函数（无法通过泄露 GOT 表项获取 libc 地址），但存在栈溢出（能读出栈上数据）或格式化字符串漏洞。请说明如何利用栈上残留的 main 函数返回地址泄露 libc 基址：这个返回地址指向哪里？为什么它是 libc 地址？如何从泄露值算出 libc 基址？给出关键思路。",
+      "answer": "核心原理：main 函数不是被操作系统直接调用的，而是被 libc 中的 __libc_start_main 调用的。因此当 main 正常执行完毕（ret）时，它的返回地址指向 __libc_start_main 内部的某条指令（通常是 __libc_start_main + 某个固定偏移）。这个返回地址就存放在 main 栈帧的返回地址槽 [rbp+0x8] 中——只要能读出栈上这个位置的值，就拿到了一个 libc 地址，从而算出 libc 基址，全程不需要调用任何输出函数去读 GOT。\n\n关键步骤：\n1. 读出 main 的返回地址：\n   - 若有格式化字符串漏洞：用 %N$p 逐个读栈上参数，找到那个'最高字节为 0x7f、且落在 __libc_start_main 地址附近'的值，即为 main 的返回地址（main ret 后的去向）。\n   - 若只有栈溢出：可借助程序自身某次正常输出带出栈数据，或溢出后程序崩溃时的报错/coredump 信息带出地址；但本题'无输出函数'场景下，更典型的是用格式化字符串 %p 读栈。\n2. 识别：该地址最高字节为 0x7f（64 位 libc 地址特征），且反汇编确认它落在 __libc_start_main 函数范围内。\n3. 计算基址：查出所用 libc 中 __libc_start_main 的符号偏移，再加上 main 返回点的固定偏移（用 objdump -d libc 看 __libc_start_main 反汇编，找到 call main 之后的那条指令偏移），则 libc_base = leak - (libc.sym['__libc_start_main'] + 返回点固定偏移)。\n   - 实战中 LibcSearcher、libc.rip 等工具支持直接输入这个 __libc_start_main+xxx 地址反查版本与基址，省去手工定位返回点。\n4. 基址确定后，照常取 system、'/bin/sh' 偏移构造 ret2libc，或配合 one_gadget getshell。\n\n为什么有效：\n- 任何动态链接的 C 程序，main 的返回地址必然落在 __libc_start_main 内——这是 libc 启动代码的固定行为，不依赖程序导入了哪些输出函数。\n- 所以'无输出函数'并不等于'无法泄露 libc'：栈上的返回地址、TLS 中的 Canary、libc 全局结构体指针等，都是现成的 libc 地址来源。\n\n关键对比：\n- 与 12-02 的 stdout 泄露对比：stdout 泄露需要任意写原语去篡改 stdout 字段，借程序下次输出带出 libc 数据；本题的栈返回地址泄露更简单——只要能读栈（格式化 %p 或溢出读栈），直接就拿到 __libc_start_main 相关地址，不需要写原语。两者都是'无输出函数'场景下的泄露手段，按手上原语选择。\n- 与泄露 GOT 对比：GOT 泄露要调一次输出函数；栈返回地址泄露只要能读栈。若程序既无输出又不能读栈，则考虑篡改 stdout（12-02）或 ret2dlresolve（11-29，连泄露都不需要）。",
+      "explanation": "'无输出函数 ≠ 无法泄露 libc'——main 的返回地址天然落在 __libc_start_main 内，是栈上现成的 libc 地址。只要能读栈（格式化 %p 或栈溢出），就能拿到它并算出基址。12-02 考了篡改 stdout 泄露（需任意写原语），11-29 考了两阶段 ret2libc（假定有 puts 泄露 GOT），本题补上'无输出、但能读栈'时最直接的泄露源——栈上 main 的返回地址，并辨析它与 stdout 泄露、GOT 泄露各自所需的原语条件，是无输出函数场景下选择泄露手段的关键。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "内核利用基础",
+      "question": "现代 Linux 内核利用中，若已获得任意地址写原语（通过内核漏洞可写任意内核内存），覆盖全局变量 modprobe_path 是一种简洁的提权 getshell 手段。请说明其原理：modprobe_path 是什么？为什么覆盖它能执行任意程序？如何触发执行？给出完整利用步骤与需要满足的条件，并说明它与 commit_creds 提权各自的适用场景。",
+      "answer": "原理：modprobe_path 是内核中的一个全局字符数组（默认值 '/sbin/modprobe'），记录'当内核需要加载一个它不认识的文件格式或内核模块时，调用哪个用户态辅助程序'。当内核碰到一个无法识别的可执行文件格式（或请求加载一个不存在的模块）时，会调用 call_usermodehelper 以 root 权限执行 modprobe_path 指向的程序。若攻击者把 modprobe_path 改成自己的脚本（如 '/tmp/x'），再触发一次'加载未知格式'，内核就会以 root 执行 /tmp/x——从而提权 getshell，全程不需要调用 commit_creds/prepare_kernel_cred。\n\n完整利用步骤：\n1. 获得任意写原语并定位 modprobe_path：通过内核漏洞（栈溢出 ROP、任意写、堆溢出等）把 modprobe_path 的内容改成攻击者控制的路径，如 '/tmp/x'。modprobe_path 在内核数据段，地址 = 内核基址 + 固定偏移，需先泄露内核基址绕过 KASLR（从 /proc/kallsyms 或信息泄露拿到符号地址）。它是全局数组而非函数指针，直接写字节即可，写 '/tmp/x\\0' 即可。\n2. 准备恶意脚本：在用户态 /tmp/x 写入脚本，如：\n   #!/bin/sh\n   cat /flag > /tmp/out\n   并 chmod +x /tmp/x（脚本以 root 执行，能读 flag、改权限、起 root shell）。\n3. 触发执行：让内核尝试加载一个'未知的文件格式'。常用方法——写一个魔数非法的文件并 execve 它：\n   echo -ne '\\xff\\xff\\xff\\xff' > /tmp/pwn; chmod +x /tmp/pwn; /tmp/pwn\n   内核 exec 时发现无法识别该格式，便调用 modprobe_path 指向的程序尝试加载，/tmp/x 以 root 被执行。\n4. /tmp/x 执行完成即提权/读 flag。\n\n需要满足的条件：\n- 有任意写原语，能写到内核数据段的 modprobe_path（地址需先泄露内核基址）。\n- 能在文件系统创建可执行脚本 /tmp/x（用户态可写，通常满足）。\n- 能触发一次未知格式加载（用户态即可触发，不需要内核态配合）。\n- SMEP/SMAP 不影响此路线：执行的是用户态脚本（call_usermodehelper 本就是从内核态启动用户态进程），不涉及执行用户态代码或访问用户态数据，SMEP/SMAP 全开也能用——这是它比 ret2usr 优越的地方。KPTI 也不影响。\n\n与 commit_creds 提权的适用场景对比：\n- commit_creds(prepare_kernel_cred(0))（12-01 Q8）：需要在内核态调用两个函数，要构造 ROP 链定位函数地址；适用于'能控制 RIP、能调用内核函数'的场景。\n- modprobe_path 覆盖：只需一次任意写 + 用户态触发，更简洁；适用于'已有任意写原语'的场景，但要求 modprobe_path 偏移已知且未被设为只读。\n- ret2dir（12-01 Q10）：用于只有 RIP 控制、没有任意写、且 SMEP/SMAP 全开的场景。\n三者构成内核提权的方法谱，按手上原语选择：有任意写 → modprobe_path 最简；能调用函数 → commit_creds；只有 RIP + SMEP/SMAP → ret2dir。",
+      "explanation": "modprobe_path 覆盖是'已有任意写原语'时最简洁的内核提权手段：改一个全局字符串 + 用户态触发未知格式加载 = root 执行任意脚本，无需 ROP 调用 commit_creds，且不受 SMEP/SMAP 限制。12-01 Q8 考了 commit_creds 的 cred 原理，12-01 Q10 考了 ret2dir（无任意写时绕过 SMEP+SMAP），本题补上'有任意写时的替代捷径'，并把三条路线（modprobe_path / commit_creds / ret2dir）的适用场景做对比，帮助建立内核提权的方法选择直觉。理解'内核为何会无条件以 root 执行 modprobe_path 指向的程序'是掌握这条路线的关键。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "堆利用",
+      "question": "请从原理上说明 UAF（Use-After-Free）漏洞的本质：什么是悬空指针（dangling pointer）？为什么 free 后继续使用该指针会危险？UAF 的两类基础利用模式（读利用、写利用）分别能实现什么效果、典型如何转化为 getshell？它与 double free 有何区别？给出关键思路。",
+      "answer": "UAF 的本质：free(ptr) 释放了 ptr 指向的堆块后，ptr 这个变量本身没有被置空（仍指向那块已释放的内存），成为悬空指针（dangling pointer）。如果程序之后仍通过 ptr 去读或写那块内存，就发生 Use-After-Free。危险的根源在于：那块内存已被 glibc 回收，可能已经链入了 tcache/fastbin/unsorted bin（内容被改写成 fd/bk 等链表指针），或被重新分配给别的对象——此时再用旧指针访问，读到的是链表指针（泄露地址），写到的是链表指针或别人的数据（篡改控制流），从而打破程序的内存安全。\n\n两类基础利用模式：\n\n一、读利用（泄露地址）：\n- free 后的 chunk 若进入 unsorted bin，其 fd/bk 会被写成 main_arena 相关地址（libc 地址）；若进入 tcache/fastbin，fd 会写成混淆后的下一块地址（堆地址）。\n- 若程序存在 UAF 读（free 后仍允许 show/打印该 chunk 内容），读出 fd/bk 就能泄露 libc 地址或堆地址。\n- 堆地址泄露 → 绕过 safe-linking（12-01 的 tcache poisoning 需要它）；libc 地址泄露 → 算基址 → ret2libc 或定位 FSOP 目标。\n\n二、写利用（篡改控制流）：\n- 若程序存在 UAF 写（free 后仍允许 edit 该 chunk），就能修改 free chunk 的字段：\n  - 改 fd → tcache poisoning / fastbin attack，让 malloc 返回任意地址 → 向任意地址写 → 覆盖函数指针 / 全局变量 / 伪造 IO_FILE getshell。\n  - 改 bk → unsorted bin attack / large bin attack（11-29/11-30），向任意地址写一个地址（libc 地址或堆地址），布置指针衔接 FSOP。\n  - 直接覆盖被重新分配到同一位置的'别的对象'的数据（虚表指针、函数指针、凭证）→ 劫持该对象行为。\n\n典型如何转化为 getshell：\n- UAF 改 free chunk fd → tcache poisoning → malloc 返回 __malloc_hook（glibc <2.34）→ 写 one_gadget → 触发 malloc 执行 getshell。\n- 或 UAF 泄露 libc 地址 → 算出 system → 配合任意写改 GOT 或 FSOP getshell。\n- 2.34+ 移除 hook 后：UAF 改 fd 分配到 _IO_list_all / stdout 附近 → 伪造 IO_FILE → FSOP（House of Apple，11-28 考过）getshell。\n\n与 double free 的区别：\n- UAF：free 一次后，仍对该指针做读/写操作（指针没置空，继续用），不一定再 free。\n- double free：把同一个指针 free 两次（第二次 free 一个已在 bin 中的块），是 UAF 的一种特殊形式——第二次 free 本身就是'使用已释放指针'，但特指重复释放。\n- 检测：double free 有 tcache key 检测（本题 Q7）和 fastbin 链表头检测；UAF 读/写本身没有直接的运行时检测（需靠 ASAN 等工具发现），更隐蔽。\n- 根本防护：两者都是 free 后立即把指针置空（ptr = NULL），并在使用前检查非空。\n\n关键要点：\n- UAF 的前提是'free 后指针未置空 + 程序仍允许通过旧指针访问'——菜单题中若 free 功能不清零管理数组里的指针、且 edit/show 不检查 chunk 是否已释放，就存在 UAF。\n- 区分 UAF 读还是写：show 对已 free chunk 仍打印 → UAF 读；edit 对已 free chunk 仍写入 → UAF 写。两者都有时威力最大（先泄露再篡改）。\n- 现代 glibc 的 safe-linking 让 UAF 改 fd 需要先泄露堆地址（读利用 ↔ 写利用形成依赖），所以 UAF 读往往是 UAF 写的前置步骤。",
+      "explanation": "UAF 是堆漏洞的基础概念，也是 tcache poisoning（12-01）、House of Spirit（11-30）、unsorted/large bin attack（11-29/11-30）等几乎所有现代堆利用的前置原语。本题从'dangling pointer 是什么 → 为什么危险 → 读利用泄露地址 / 写利用篡改控制流 → 如何转化为 getshell → 与 double free 的区别'系统梳理 UAF 的本质。前面试卷考了各种具体堆技术，但都是在'默认你懂 UAF'的前提下展开；本题补上这个基础概念层，帮助把零散的堆技巧串联起来——理解了 UAF 的读/写两种模式，才能看懂为什么 tcache poisoning 要先泄露堆地址、为什么 unsorted bin 能泄露 libc。"
+    }
+  ]
+}
