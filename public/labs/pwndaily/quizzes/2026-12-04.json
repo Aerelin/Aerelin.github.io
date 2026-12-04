@@ -1,0 +1,157 @@
+{
+  "date": "2026-12-04",
+  "title": "Pwn 每日一练 · Day 017",
+  "topics": [
+    "GOT/PLT",
+    "pwntools",
+    "GDB调试",
+    "堆利用",
+    "IDA逆向",
+    "one_gadget",
+    "格式化字符串",
+    "内核利用基础",
+    "IO_FILE",
+    "保护机制"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "GOT/PLT",
+      "question": "动态链接程序（Partial RELRO，默认延迟绑定 lazy binding）中，第一次调用某个已导入函数（如 puts）时，PLT 桩与 GOT 表项是如何配合完成解析的？下列说法正确的是？",
+      "options": [
+        "程序加载时动态链接器就把所有导入函数的真实地址写进了 GOT，PLT 只是个跳板，第一次调用直接 jmp 到真实地址",
+        "第一次调用时 PLT 桩执行 jmp *GOT[n]，但此时 GOT[n] 仍指向 PLT 内部的回退指令（push 重定位索引; jmp PLT[0]），于是落入 PLT[0] 调用 dl_runtime_resolve 解析出真实地址并写回 GOT[n]，再执行函数；之后再调用就直接跳到真实地址，不再解析",
+        "PLT 和 GOT 都位于 .text 段，具有可执行权限",
+        "Full RELRO 下延迟绑定依然生效，只是 GOT 写完后被设为只读"
+      ],
+      "answer": 1,
+      "explanation": "延迟绑定的核心是'第一次调用时才解析'。PLT 每个函数桩的结构是：`jmp *GOT[n]` → （首次）回退到 `push 重定位索引` → `jmp PLT[0]`。PLT[0] 是特殊桩，压入 link_map 后跳转到 dl_runtime_resolve，由它根据重定位索引查出函数真实地址、写回 GOT[n]，再把控制流交给真实函数。所以第一次调用走'解析→写回→执行'，第二次起 GOT[n] 已是真实地址，`jmp *GOT[n]` 直接命中。A 错：那是 BIND_NOW（Full RELRO）的行为，Partial RELRO 默认不预解析。C 错：PLT 在 .text（可执行），GOT 在 .got/.got.plt（数据段，Partial 下 .got.plt 可写但不可执行）。D 错：Full RELRO 强制 BIND_NOW，加载时就全解析完，没有'延迟'过程，随后整个 GOT 只读。这解释了 11-30 考过的'为什么要选溢出前已调用过的函数泄露 GOT'——只有调用过一次，GOT 才被填成真实地址。与 12-02（RELRO 等级判定）、11-30（泄露对象时机）互补：本题补的是 PLT/GOT 内部如何完成第一次解析的机制层。"
+    },
+    {
+      "id": "q2",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "pwntools 写 exploit 开头通常要设置全局上下文：______ 指定目标架构（如 'amd64' / 'i386'，影响 p64/p32 打包宽度、asm/shellcraft 生成的指令集与系统调用号）；______ 指定日志级别（设为 'debug' 可看到所有收发的原始字节，便于核对泄露是否收对）；本地起进程用 ______('./pwn')，连远程靶机用 ______('ip', 端口)。本地调试通过后切远程只需改最后这一处。",
+      "answer": [
+        "context.arch;context.log_level;process;remote",
+        "context.arch，context.log_level，process，remote"
+      ],
+      "explanation": "这是写 exp 的第一行配置，常被忽略却坑很多：① context.arch 必须显式设置——pwntools 默认架构可能是 i386，在 64 位题目上若不设 'amd64'，p64 会退化成 p32、shellcraft 生成 32 位 shellcode、系统调用号全错，导致 payload 看起来'长度对但执行崩'；② context.log_level='debug' 会把每次 send/recv 的原始字节以 [DEBUG] 打印出来，泄露地址时一眼就能看出收到了几个字节、有没有被 0x00 截断，是调试泄露的利器（调成 'info' 则只看 [*]/[+] 简洁输出）；③ process('./pwn') 本地、remote('1.2.3.4', 9999) 远程，切换环境只改这一行，配合 args 可传命令行参数。与 12-03（recv 系列）、11-30（send/sendline）、12-02（ELF plt/got/symbols 属性）互补：那些是'收发数据'和'取地址'，本题是'搭好运行环境'，是写出能跑的 exp 的前提。"
+    },
+    {
+      "id": "q3",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "调试时想让程序在'某块内存或全局变量的内容被写入修改'时立即停下（不关心究竟是哪条指令改的），或者监视某地址被读取，以便观察篡改现场。应使用的 GDB 功能是？",
+      "options": [
+        "普通断点 b *addr，在所有可能修改该地址的指令处都下断",
+        "硬件观察点 watch 表达式（监视写入变化时停下）；只读监视用 rwatch，读写都监视用 awatch，例如 watch *(long*)0x602010 或 watch global_var",
+        "条件断点 b *addr if <条件>",
+        "用 x 命令反复手动查看该地址内容"
+      ],
+      "answer": 1,
+      "explanation": "观察点（watchpoint）监视的是'内存值的变化/访问'，而不是'执行到某条指令'——这正是它与断点的本质区别。watch expr 在 expr 的值被写入改变时停下；rwatch 在被读取时停；awatch 在被读或写时都停。expr 可以是 `*(long*)0x地址`（监视某地址处的 8 字节）、全局变量名、或 `*$rdi` 等。典型用途：调试堆题时看'谁改了 free chunk 的 fd'、看 Canary 何时被覆盖、看某个管理数组指针何时被置空——不需要先知道是哪条代码改的，watch 直接在篡改发生的瞬间断下。注意硬件观察点数量有限（一般 4 个），超出会退化用单步模拟（极慢），可用 hwatch 前缀强制硬件。与 12-03 的条件断点（到某地址且条件满足才停）互补：条件断点要先知道指令地址，watchpoint 不需要——追踪'谁动了我的数据'时用 watchpoint，精确控制'何时停在已知指令'时用条件断点。"
+    },
+    {
+      "id": "q4",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "堆利用",
+      "question": "glibc 堆 chunk 的 size 字段（chunk 头第二个机器字）的低几位被借用为标志位、不参与真实大小计算。关于这些标志位与 chunk 对齐，下列说法错误的是？",
+      "options": [
+        "bit0（P / PREV_INUSE）：为 1 表示物理上更低地址的前一个相邻 chunk 正在使用；为 0 表示前一个 chunk 空闲，此时当前 chunk 的 prev_size 字段有效（记录前一 chunk 大小，free 时用于向前合并）",
+        "bit1（M / IS_MMAPPED）：为 1 表示该 chunk 由 mmap 分配（大内存申请），不属于 arena 的 bin 链表管理",
+        "bit2（N / NON_MAIN_ARENA）：为 1 表示该 chunk 不属于主 arena（属于线程 arena）",
+        "因为低 3 位被借作标志位，64 位下 chunk 真实大小 = size & ~0x7，即必须是 8 的倍数；malloc 申请任意字节都会被向上对齐到 8 字节边界"
+      ],
+      "answer": 3,
+      "explanation": "D 错在'8 的倍数 / size & ~0x7'——这是 32 位的规则。64 位下 glibc 的 MALLOC_ALIGNMENT = 2*SIZE_SZ = 16 字节，chunk 必须 16 字节对齐，所以真实大小 = size & ~0xf（低 4 位清零：3 个标志位 P/M/N + 1 位恒为 0 的对齐位），malloc(n) 实际分配向上取整到 16 字节，最小 chunk 为 0x20（含 16 字节 chunk 头）。A/B/C 均正确且都很关键：P 位是 off-by-null（12-02 考过）清除 PREV_INUSE 触发向前合并的靶点；M 位区分 mmap 大块（free 时直接 munmap，不进 bin）；N 位区分主 arena 与线程 arena。读堆时看到 size=0x91，要心算：真实大小 0x90，P=1（前一块在用）、M=0、N=0。这道题补的是所有堆利用的地基——chunk 头布局与对齐，前面 tcache poisoning（12-01）、UAF（12-03）、off-by-null（12-02）都默认你懂 size 字段，本题把它讲透。"
+    },
+    {
+      "id": "q5",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "在 IDA 中，当一段区域被误识别（如花指令/加壳干扰导致反汇编断裂，或把代码当成了数据）需要让 IDA 重新分析时：先按 ______ 键把光标处内容取消定义为未定义字节；再按 ______ 键把未定义字节转换为代码；若某段本应是数据却被识别成代码，按 ______ 键转换为数据；若是 ASCII 文本按 ______ 键转换为字符串。快捷键记忆：U=Undefine、D=Data、C=Code、A=Ascii。",
+      "answer": [
+        "U;D;C;A",
+        "U，D，C，A"
+      ],
+      "explanation": "这套是'识别错了让 IDA 重新识别'的操作，与 12-03 考的 N/;/Tab（重命名/注释/视图切换，把识别对的东西整理得更可读）正好互补：12-03 那套用于'标注与阅读'，U/D/C/A 用于'纠正识别错误'。分析加壳、花指令或混淆程序时，常需对同一片区域反复 U（取消）再 C（转代码），配合 Options→General 打开'显示 opcode 字节'，肉眼判断哪里是真指令、哪里是垃圾数据，逐步拼出正确的反汇编。C 和 A 在 12-03 出现过（作为标注流程的一部分），本题新增 U 和 D 两个未考过的键，并强调'先取消定义、再重新定义'的分析顺序——遇到 IDA 把代码识别成数据（或反之）导致伪代码一团糟时，先 U 再选 C/A 是标准动作。"
+    },
+    {
+      "id": "q6",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "one_gadget",
+      "question": "one_gadget 是 libc 内部一类'现成执行 execve('/bin/sh', NULL, NULL)'的指令序列，泄露 libc 基址后可直接跳过去 getshell，比构造 system('/bin/sh') 的 ROP 链更短。但 one_gadget 往往带有前置约束。下列关于 one_gadget 的说法错误的是？",
+      "options": [
+        "one_gadget 常带寄存器/栈约束（如 rcx==0、[rsp+0x40]==NULL 等），由 one_gadget 工具输出时逐条列出，必须在跳转前通过 ROP 布置满足，否则会崩溃",
+        "64 位下使用 one_gadget 同样要满足 16 字节栈对齐（rsp%16==8），否则也可能崩在内部 movaps；不满足时可在 one_gadget 地址前插一个 ret gadget 微调",
+        "查找 one_gadget 用命令 `one_gadget libc.so.6`，它扫描 libc 列出所有候选地址及其约束；若题目无 libc 附件，可在 libc.rip 等网站按泄露地址锁定版本后查对应 one_gadget",
+        "one_gadget 内部已写好设置 rdi='/bin/sh' 并调用 execve，因此它不需要 libc 基址、也不需要泄露任何地址，直接跳过去即可"
+      ],
+      "answer": 3,
+      "explanation": "D 错：one_gadget 是 libc 内部的指令序列，其运行时地址 = libc 基址 + 固定偏移，和 system 一样必须先泄露 libc 基址才能算出真实地址——它省的不是'泄露'，而是'布置 rdi 参数 + 找 /bin/sh 字符串'这两步（gadget 内部已完成）。A 正确：one_gadget 不同候选带不同约束（如要求某寄存器为 0、某栈位置为 NULL），不满足就 SIGSEGV，选哪个候选取决于手上的 gadget 能否满足其约束，必要时用 ROP 先把寄存器清到符合条件。B 正确：64 位 System V 对齐规则对 one_gadget 同样生效（12-03 Q6 讲过 movaps 崩溃），跳之前先 `p $rsp%16` 确认是 8，不是就插一个 ret gadget。C 正确：one_gadget 工具是找候选的标准方式，远程无附件时先靠泄露地址在 libc.rip 锁定版本再查 one_gadget 偏移。与 ret2libc 调 system 对比：system 需 rdi 指向 /bin/sh + 对齐；one_gadget 只需满足约束 + 对齐，链更短，是泄露 libc 后的首选 getshell 方式之一。one_gadget 此前仅在 12-03 一笔带过，本题专门讲清它的价值、约束与对齐要求。"
+    },
+    {
+      "id": "q7",
+      "type": "fill",
+      "difficulty": "medium",
+      "topic": "格式化字符串",
+      "question": "pwntools 提供 ______ 函数自动生成格式化字符串任意写的 payload，典型调用为 `fmtstr_payload(offset, {目标地址: 要写入的值}, write_size='byte')`：offset 是格式化串在栈上的起始参数序号（11-30 考过如何确定），字典指定'写哪个地址、写什么值'；write_size 可选 ______ / ______ / ______，分别表示一次写 1/2/4 字节（对应 %hhn / %hn / %n）。它会自动计算需要输出多少字符、排布目标地址位置，省去手算 %c 数量。注意 64 位目标地址最高字节为 0x00，若放在 payload 前部会被 printf 截断，该函数默认把地址放在 payload 的 ______（前/后）部以规避截断。",
+      "answer": [
+        "fmtstr_payload;byte;short;int;后",
+        "fmtstr_payload，byte，short，int，后"
+      ],
+      "explanation": "fmtstr_payload 是格式化字符串任意写的'自动档'，理解其参数才能正确调用与调试。offset 必须先实测（发 'AAAA%p%p...' 找到 0x41414141 出现在第几个参数，11-30）。write_size 决定单次写字节数：byte（%hhn，最稳但要分多次写）、short（%hn）、int（%n）；写 8 字节地址一般选 byte 逐字节写最稳妥。它的内部原理就是 12-02 Q5/Q11 讲的：每字节用 %c 凑'已输出字符总数'到目标值，再 %hhn 落盘，目标地址按偏移排布在格式化串参数区。64 位地址含 0x00 的截断问题（12-02 Q11 详细讲过）：fmtstr_payload 默认把目标地址放在控制串之后（尾部），让 printf 先解析完前部的 %c/%hhn 再去取尾部的地址参数，避免地址里的 0x00 把字符串提前终结。手写格式化写容易算错 %c 数量和排布，优先用此函数；但调试失败时仍要回到原理（12-02 Q5 的 %hhn 机制）去排查。本题与 12-02（手写 %hhn 原理与纯格式化链）互补：那题考'原理'，本题考'工具层怎么用'。"
+    },
+    {
+      "id": "q8",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "内核利用基础",
+      "question": "现代 Linux 内核普遍开启 KPTI（Kernel Page-Table Isolation，页表隔离）。关于 KPTI 对内核利用（如 ROP 提权、ret2dir）的影响，下列说法正确的是？",
+      "options": [
+        "KPTI 为每个进程维护两套页表：用户态页表只映射用户空间 + 一个极小的内核入口 trampoline，完整内核只在内核态页表中映射；因此用户态不能直接访问/执行内核地址，但内核 ROP 一旦执行起来（已在内核态、用内核态页表），调用 commit_creds、访问直接映射区都照常工作",
+        "KPTI 会阻止内核态调用 commit_creds，所以提权只能走 modprobe_path 覆盖",
+        "KPTI 开启后 ret2dir 完全失效，因为直接映射区从内核页表中被移除了",
+        "KPTI 的作用是让内核栈不可执行，从而阻止内核 shellcode"
+      ],
+      "answer": 0,
+      "explanation": "A 准确描述了 KPTI 的两套页表机制：用户态运行时用'阉割版'页表（只含用户页 + syscall/中断入口所需的极小 trampoline），完整内核地址空间只在切入内核态后切换到内核页表才可见——这缓解了用户态直接泄露/执行内核地址（加固 KASLR、挡 ret2usr 类）。但内核 ROP 已经在内核态执行，用的是内核态页表，所以 commit_creds（12-01）、ret2dir 访问直接映射区（12-01 Q10）都不受影响。B 错：KPTI 不阻止内核态调用 commit_creds，12-01/12-03 的提权路线照常。C 错：这是常见误解——直接映射区存在于内核态页表中，ret2dir 在内核 ROP 阶段访问它完全没问题（KPTI 只在用户态页表里移除了它）。D 错：KPTI 管的是页表隔离，不是栈可执行性（内核栈不可执行由内核独立的 NX 保护负责）。补充：与 KPTI 配合的 swapgs 是内核态/用户态切换时交换 GS 段基址的指令，内核 ROP 提权后返回用户态必须经过 swapgs 恢复用户态 GS（Hard 题展开）。本题纠正'KPTI 让内核提权全失效'的误解，帮你建立对现代内核保护真实影响面的判断。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "IO_FILE",
+      "question": "FSOP（File Stream Oriented Programming）是 glibc 移除 __malloc_hook/__free_hook 后替代 getshell 的核心技术，House of Apple 系列（11-28 考 HOA2）就是其典型应用。请说明 FSOP 的基本原理：为什么篡改 _IO_list_all 链表或某个 _IO_FILE 的 vtable，能在程序调用 abort/exit（甚至正常刷新流）时触发任意代码执行？_IO_flush_all_lockp 在其中扮演什么角色？glibc 2.24+ 引入的 vtable 校验对利用有什么限制？给出关键思路。",
+      "answer": "FSOP 的核心洞察：libc 中存在一个全局链表 _IO_list_all，把进程所有打开的 FILE 流（_IO_FILE 结构体，包括 stdin/stdout/stderr）串成一条链表；每当程序调用 abort、exit、或某些异常路径时，libc 会执行 _IO_flush_all_lockp 遍历这条链表，对每个流调用其 vtable 中的函数指针（如 __overflow / __xsputn）来'刷新'该流。如果攻击者能控制某个 _IO_FILE 的 vtable 指针，就等于控制了'刷新时调用哪个函数'——把 vtable 指向攻击者布置的伪造表，让对应槽位指向 system 或 one_gadget，再触发一次 abort，就能 getshell。\n\n关键角色：\n- _IO_list_all：全局链表头（libc 数据段，可被任意写原语篡改或伪造节点链入）。\n- _IO_flush_all_lockp：abort/exit/_IO_cleanup 时被调用，遍历 _IO_list_all 并对每个文件调 vtable->__overflow 等——是触发虚调用的'引擎'。只要能让它跑到你控制的那个文件节点，就触发你的函数指针。\n- 触发 abort 的方式：故意制造错误（如格式化写非法地址、double free 触发检测）让程序进入 __libc_message → abort；或让程序自然 exit。\n\nvtable 校验（glibc 2.24+）的限制：\n- 不能再把 vtable 指向任意内存（如堆上、栈上）。glibc 加入 IO_validate_vtable，要求 vtable 必须落在合法区间 __libc_IO_vtables 内，否则直接 abort。\n- House of Apple 的绕过思路：不把 vtable 指向堆上伪造表，而是让 vtable 指向 libc 中合法 vtable 区域'附近'的一个偏移地址（如 _IO_wfile_jumps、_IO_str_jumps 周边），使 vtable 校验通过（地址在合法段内），同时让目标槽位（如 +0x18 的 __overflow）恰好落到另一个有用的函数上（11-28 考过的 _IO_wfile_jumps+0xa0 → vtable[+0x18] 落在 _IO_wfile_overflow）。\n- 因此 FSOP 利用需要：① 能在内存中布置/覆盖一个 _IO_FILE 结构体（靠 tcache poisoning 分配到 stdout 附近，或任意写覆盖已有流）；② 精确控制 vtable 指针与各字段满足 vtable 校验与刷新分支条件；③ 能触发一次 abort。\n\n与其他路线的关系：\n- 12-02 的'篡改 stdout 泄露 libc'是 FSOP 的'信息泄露版'——同样是改 _IO_FILE 字段，但目的是借正常输出带出 libc 数据（拿地址），而非触发 abort getshell（拿 shell）。实战常配合：先 stdout 泄露 libc 基址，再用 House of Apple getshell。\n- 与改 GOT（12-02 Q11）对比：Full RELRO 封死了 GOT 篡改，但 _IO_list_all / stdout 所在的 libc 普通数据段仍可写，所以 FSOP 是 Full RELRO 下的重要 getshell 路线。",
+      "explanation": "FSOP 是把'任意写原语'转化为'控制流劫持'的关键技术，尤其在 glibc 2.34+ 移除 hook、Full RELRO 封死 GOT 之后，几乎是格式化串/堆任意写场景下 getshell 的主力。11-28 考了 HOA2 的具体 vtable 偏移与 'echo' 前缀（怎么用），12-02 考了篡改 stdout 做泄露（拿地址），但都没系统讲清'为什么改 _IO_FILE 就能执行代码'的一般原理。本题补上机制层：_IO_list_all 链表 → _IO_flush_all_lockp 遍历 → 调 vtable 函数 → 劫持控制流，并讲清 vtable 校验的限制与 House of Apple 的绕过本质（让 vtable 落在合法段内的巧妙偏移），帮你把零散的 HOA 技巧理解成一套统一方法。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "内核利用基础",
+      "question": "内核 ROP 完成提权（如 commit_creds）后，不能直接从内核态'掉回'用户态，必须经过一段受控的返回序列，被提权的进程才能在用户态安全继续执行。请说明：内核态返回用户态需要恢复哪些内容？经典的 swapgs_restore_regs_and_return_to_usermode gadget 做了什么？iretq 指令会从栈上依次弹出哪 5 个字段构成返回帧？为什么这些步骤不能省略？给出关键思路。",
+      "answer": "内核 ROP 执行时，CPU 处于 ring 0、用内核态页表、GS 段指向内核 per-cpu 数据（current task_struct 等），用户态的寄存器/段/栈上下文已被破坏。提权完成后必须把这些恢复，进程才能在用户态以 root 身份继续跑，否则一返回就崩溃。\n\n需要恢复的内容：\n1. GS 段基址：内核态 GS 指向内核 per-cpu，用户态 GS 指向用户 TLS。返回前必须 swapgs 换回用户态 GS，否则用户态访问 TLS / 栈 Canary（Canary 存在 TLS 中）会取到错误值崩溃。\n2. 页表：KPTI 下要从内核态页表切回用户态页表（swapgs_restore_regs_and_return_to_usermode 内部通常包含切换）。\n3. 通用寄存器与用户态栈/指令指针：通过 iretq 帧恢复。\n\nswapgs_restore_regs_and_return_to_usermode gadget（位于 libc，泄露基址后可定位）：\n- 一段通用返回序列，依次 pop 恢复若干通用寄存器 → 执行 swapgs（换回用户 GS）→ 执行 iretq（从栈上弹出返回帧、切回用户态）。\n- 攻击者在 ROP 链末尾跳到这个 gadget，提前在栈上布置好它要 pop 的寄存器值 + 一个 iretq 帧。\n\niretq 返回帧（从栈顶往高地址依次弹出 5 个字段）：\n1. RIP：返回用户态后要执行的地址（一般设回原程序某处，或一个能继续交互的地址）。\n2. CS：用户态代码段选择子（64 位 Linux 下通常为 0x33）。\n3. RFLAGS：用户态标志寄存器（保留中断允许 IF 等位，通常用原值或 0x202）。\n4. RSP：用户态栈指针（恢复到用户栈）。\n5. SS：用户态栈段选择子（通常 0x2b）。\nCPU 执行 iretq 时按此顺序弹出，同时把特权级从 ring 0 切回 ring 3，并加载 CS/SS/RFLAGS/RSP/RIP，完成态返回用户态。\n\n为什么不能省略：\n- 不 swapgs → 用户态 GS 仍指内核 per-cpu → 访问 TLS/Canary 崩溃。\n- 不切页表（KPTI）→ 返回用户态后用的还是内核页表视图，访问用户地址可能异常。\n- iretq 帧字段错（如 CS/RIP 非法、RFLAGS 关中断）→ CPU 无法切回用户态，或返回后立即异常。\n- 所以必须'ROP 调 commit_creds 提权 → 跳 swapgs_restore_regs_and_return_to_usermode → 栈上布置 iretq 帧 → 安全返回用户态'，提权后的进程才以 root 继续执行。\n\n实战要点：\n- RIP 设为一个用户态可继续执行的地址（如 libc 中的某个位置，或原程序的返回点），避免返回后立即崩溃。\n- 若用 modprobe_path 覆盖提权（12-03），则不需要这套——因为提权是靠内核以 root 启动一个独立用户态脚本（/tmp/x），原进程不必从内核态返回；只有 commit_creds 这种'改当前进程凭证'的路线才必须安全返回用户态。\n- 与 12-01 的 ret2dir 配合：ret2dir 解决 ROP 链/数据放哪（绕过 SMEP/SMAP），swapgs+iretq 解决'干完活怎么回家'，两者都是完整内核 ROP 链的组成部分。",
+      "explanation": "内核利用的'最后一公里'是安全返回用户态——提权动作做完不算完，回不去用户态就拿不到 shell。12-01（commit_creds）和 12-01 Q10（ret2dir）都在结尾一句话带过'用 swapgs_restore_regs_and_return_to_usermode + iretq 返回'，但没展开。本题专门讲清返回序列：为什么要恢复 GS/页表/寄存器，swapgs gadget 做了什么，iretq 帧 5 字段（RIP/CS/RFLAGS/RSP/SS）的顺序与含义，以及为什么 modprobe_path 路线不需要这套。掌握它才能写出完整的内核 ROP exploit，而不是只停留在'知道提权函数地址'。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "保护机制",
+      "question": "某 64 位菜单题：checksec 为 NX enabled、Canary enabled、PIE enabled、Full RELRO；程序存在格式化字符串漏洞 printf(buf)（buf 在栈上，偏移已确定），但没有任何栈溢出，菜单输出固定、不可控其参数（等于没有可借的输出泄露原语）。请设计完整 getshell 路线，说明每一步用什么原语、达到什么目的，并解释为什么'改 GOT'和'覆盖返回地址'这两条老路在本题约束下都走不通。",
+      "answer": "先分析约束封死了哪些老路：\n- Full RELRO → 整个 GOT（含 .got.plt）加载后只读，格式化串的任意写无法篡改 GOT 表项 → '改 atoi/printf GOT 为 system'（12-02 Q11 的纯格式化链）走不通。\n- 无栈溢出 → 无法覆盖返回地址 → ret2libc / ROP / 栈迁移 / ret2text 全走不通。\n- Canary enabled → 即便有溢出也要先泄露（本题无溢出，不相关；但格式化串仍可顺便泄露 Canary 备用）。\n- PIE enabled → 程序基址随机，但 libc 仍可通过格式化串泄露获得。\n- NX enabled → 不能栈/堆 shellcode。\n\n本题唯一可用原语：格式化字符串 = 任意读（%N$p / %N$s）+ 任意写（%hhn / fmtstr_payload）。getsell 必须纯靠这两个原语完成。\n\n完整路线：\n\n第一步：泄露 libc 基址（任意读）\n- 用 %N$p 逐个读栈，找到 main 的返回地址（指向 __libc_start_main 内部，12-03 Q9 考过）——它是现成的 libc 地址，不需要输出函数、不需要读 GOT。\n- 或用 %N$s 读某个已绑定函数的 GOT 表项（Full RELRO 下 GOT 只读但可读，调用过的函数 GOT 已是真实地址）。\n- 用 libc.rip / LibcSearcher 锁定版本（12-01 Q2），算 libc_base = leak - 对应偏移。\n\n第二步：泄露程序基址（任意读，PIE 需要）\n- 用 %N$p 读栈上 main 自身地址或程序内指针，减去符号偏移得程序基址 code_base（12-03 Q1 考过）。若后续不需要程序 gadget，此步可省；但通常为稳妥还是泄露。\n\n第三步：getshell——FSOP（任意写 → 触发 abort 虚调用）\n- 由于不能改 GOT、不能改返回地址，把任意写投向 libc 数据段中'会在 abort 时被间接调用'的结构：_IO_FILE（FSOP，本题 Q9）。\n- glibc ≥ 2.34 已移除 __malloc_hook/__free_hook，不能写 hook；经典路线是 House of Apple：用任意写篡改 stdout（_IO_2_1_stdout_）的 vtable 指针为合法偏移，或把一个伪造的 _IO_FILE 链入 _IO_list_all，使其 vtable 的 __overflow 槽指向 system/one_gadget（已算好 libc 地址）。\n- 若目标 libc < 2.34：可直接格式化写 __free_hook = system，再想办法触发 free('/bin/sh')（更简单）。\n\n第四步：触发 abort\n- 故意用格式化串写一个非法地址、或制造 double free，让程序进入 __libc_message → abort → _IO_flush_all_lockp 遍历 _IO_list_all → 调用伪造 vtable 的函数 → system('/bin/sh')（注意 House of Apple 常需用 'echo' 等前缀满足 flags，11-28 考过）。\n- 在崩溃前 io.interactive() 拿 shell。\n\n为什么老路走不通（总结）：\n- 改 GOT：被 Full RELRO 封死（GOT 只读）。\n- 覆盖返回地址：被'无栈溢出'封死。\n- 所以只能把格式化串的'任意写'原语，转化为 libc 内部'在 abort 时发生的间接调用'——FSOP 正是为此设计：不需要控制流劫持点，只需要一次任意写 + 一次 abort 触发。\n\n关键判断：本题的本质是'只有任意读写、没有天然控制流劫持点'。看到这种组合（Full RELRO + 无溢出 + 有格式化串/堆任意写），第一反应就该是 FSOP，而不是反复尝试改 GOT 或找溢出。这也是 12-02 纯格式化 getshell 题的'升级约束版'——那题是 Partial RELRO（能改 GOT），本题升到 Full RELRO（不能改 GOT），路线相应从'改 GOT'升级为'FSOP'。",
+      "explanation": "这是一道综合路线决策题，把前 16 天的知识点串起来：给定 NX+Canary+PIE+Full RELRO + 只有格式化串原语的硬约束，分析哪些老路被封死、为什么，再推出 FSOP 这条唯一可行路线。12-01 考过 checksec 综合决策（但那题有栈溢出、Partial RELRO，路线是 ret2libc），12-02 考过纯格式化 getshell（但那题 Partial RELRO 能改 GOT）。本题把约束拉满到 Full RELRO + 无溢出，迫使用户理解'当 GOT 和返回地址都不可用时，任意写原语该投向哪里'——答案是 libc 数据段中会在 abort 时被间接调用的 _IO_FILE 结构（FSOP）。做这道题的价值不在于背答案，而在于训练'先看保护机制封死了什么 → 再看手上还有什么原语 → 原语能转化成什么劫持点'的决策思路，这是拿到新题后前 5 分钟最关键的判断。"
+    }
+  ]
+}
