@@ -1,0 +1,156 @@
+{
+  "date": "2026-12-05",
+  "title": "Pwn 每日一练 · Day 018",
+  "topics": [
+    "GDB调试",
+    "保护机制",
+    "pwntools",
+    "IDA逆向",
+    "格式化字符串",
+    "堆利用",
+    "内核利用基础",
+    "ROP链构造",
+    "ret2libc"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "GDB 单步调试时，想'执行下一条指令但不进入 call 调用的函数内部'（常用于跨过 printf/puts 等库函数），和'执行下一条指令并进入 call 内部逐条跟踪'，分别对应哪组命令？源码行级的对应命令又是什么？",
+      "options": [
+        "ni（nexti，指令级单步不进入 call）和 si（stepi，指令级单步进入 call）；源码行级对应 n（next，不进入函数）和 s（step，进入函数）",
+        "si 不进入 call，ni 进入 call，两者只是名字不同",
+        "n 和 s 是指令级单步，ni 和 si 是源码行级单步",
+        "四个命令功能完全等价，只是快捷键不同，随便用哪个都行"
+      ],
+      "answer": 0,
+      "explanation": "带 i 后缀的是指令级（instruction-level）单步：ni/si 在单条汇编指令粒度上走；不带 i 的是源码行级（source-line-level）单步：n/s 在一行 C 代码粒度上走（一行 C 可能对应多条指令，因此 n/s 一次可能跨过多条汇编）。next 类（n/ni）执行到下一条但不进入 call 调用的函数内部——把整个函数调用当作一步跨过；step 类（s/si）则会跟进 call 内部逐条执行。所以：想快速跳过库函数（避免陷进 libc 成千上万条指令）用 ni/n；想跟进自定义函数看内部执行用 si/s。典型用法：跟进自己的 vuln 函数用 s，遇到里面调 printf/puts 时切到 ni 跨过，再切回 s 跟进。四个命令是动态调试的核心'走'的动作，和 12-01 的 x（看内存）、12-02 的 set args（喂输入）、12-03 的条件断点（控停）配合，构成完整的调试闭环。本题补的是最近 7 天尚未单考的单步命令区别。"
+    },
+    {
+      "id": "q2",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "保护机制",
+      "question": "关于 NX（No-eXecute，Linux 下对应 Windows 的 DEP）保护的原理及其对利用路线的影响，下列说法正确的是？",
+      "options": [
+        "NX 开启后栈、堆等数据页被标记为不可执行，在其上放置 shellcode 并跳转执行会触发取指异常；此时绕过思路是用 ROP 复用已有可执行代码，或用 ret2mprotect 把某页改成可执行后再跳 shellcode",
+        "NX 开启后程序的 .text 段也不可执行，导致所有 ROP gadget 失效",
+        "NX 只在 64 位程序上生效，32 位程序没有 NX 保护",
+        "NX 开启后 Canary 保护会自动失效，两者不能同时开启"
+      ],
+      "answer": 0,
+      "explanation": "NX/DEP 利用页表项中的 NX 位（Intel 称 XD 位）把数据页标记为不可执行：栈、堆、.bss 等都是数据页（权限 rw-），NX 开启后往这些页放 shellcode 再跳过去会因取指异常 SIGSEGV。但 .text 段是代码页（r-x）仍可执行，所以 ROP（复用程序内 / libc 内已有代码）完全不受 NX 影响——这正是 NX 时代主流利用从'栈 shellcode'转向'ROP / ret2libc'的根本原因。绕过 NX 仍想用 shellcode 的路线：ret2mprotect 调 mprotect 把 shellcode 所在页改成 rwx 再跳转（本题 Q8 展开）；或 NX 关闭时直接栈 shellcode。B 错（.text 可执行，ROP 可用）；C 错（32/64 位都支持 NX，只是页表项位宽不同）；D 错（NX 与 Canary 是独立保护，可同时开启）。与 11-28 RELRO（GOT 可写性）、11-29 ASLR/PIE（地址随机）、11-30 Canary（完整性）互补：NX 是'可执行性'保护，四者共同决定拿到一道题后该选哪条 getshell 路线。"
+    },
+    {
+      "id": "q3",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "pwntools 中，把一段汇编源代码直接编译成机器码字节串使用函数 ______（例如 asm('mov rax, 60\\nsyscall')，需先设置 context.arch='amd64'，它会调用 nasm 等汇编器按当前架构打包）；若不想手写汇编，pwntools 的 ______ 模块提供现成 shellcode 模板：64 位生成 execve('/bin/sh') 用 shellcraft.______.linux.______()，生成读 flag 的 ORW shellcode 用 shellcraft.amd64.linux.cat('/flag')；32 位则把 amd64 换成 i386。这些函数的返回值都是字节串，可直接拼进 payload。",
+      "answer": [
+        "asm;shellcraft;amd64;sh",
+        "asm，shellcraft，amd64，sh"
+      ],
+      "explanation": "asm(src) 把汇编源码编译为机器码字节串，是手写小段 shellcode 的便捷入口（省去手动查机器码）；shellcraft 模块预置了大量常用 shellcode 模板，按'架构.系统.功能'组织：shellcraft.amd64.linux.sh() 生成 execve('/bin/sh', 0, 0) 的拿 shell 代码，shellcraft.amd64.linux.cat('/flag') 生成 open-read-write 的 ORW 读 flag 代码（seccomp 禁 execve 时用，11-30 考过 ORW 原理），此外还有 shellcraft.amd64.linux.dupsh、setresuid 等。两者常配合：先用 shellcraft 生成主体，再用 asm 补充自定义片段，或用 asm 直接写受长度/坏字符限制的精简 shellcode（11-30 考过受限 shellcode 的手工拼接）。注意必须先 context.arch='amd64'，否则默认架构可能生成错误位数的代码。与 11-30 的手写分段 shellcode 互补：那题考受约束时的手工构造，本题考 pwntools 工具层一键生成，是写 shellcode 类题目的起手工具。"
+    },
+    {
+      "id": "q4",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "在 IDA Pro 中分析一个存在栈溢出的函数，想静态确定'局部缓冲区 buf 起始处到返回地址'的偏移（即溢出 padding 长度），下列做法最可靠高效的是？",
+      "options": [
+        "凭经验猜测为 0x10 或 0x20，发 payload 试错",
+        "打开该函数的反汇编（Tab 切汇编）或 F5 伪代码，查看栈帧布局：IDA 把局部变量标注为 var_XX（相对 saved rbp 的负偏移），buf 起始偏移与返回地址所在的 [rbp+0x8] 之差即 padding；有 Canary 时还要算上 [rbp-0x8] 处的 8 字节 Canary 槽",
+        "只能运行程序用 cyclic 动态实测，IDA 无法静态确定偏移",
+        "在字符串窗口（Shift+F12）搜索 'offset' 关键词"
+      ],
+      "answer": 1,
+      "explanation": "IDA 静态读栈帧确定偏移是逆向基本功。在函数伪代码中，局部变量显示为 var_20、var_8 等（相对 saved rbp 的负偏移，var_20 即 rbp-0x20）；返回地址固定在 [rbp+0x8]。若 buf 起始在 rbp-0x20 且无 Canary，padding = 0x20（buf 本身）+ 0x8（saved rbp）= 0x28，第 0x28 字节处才是返回地址；若有 Canary，Canary 占 [rbp-0x8] 共 8 字节且必须填回正确值（12-03 考过 Canary 槽的偏移计算），则 padding 到 Canary 为 0x20-0x8=0x18，再 +8 Canary +8 saved rbp 到返回地址。反汇编视图下也可看 sub rsp, xxx 分配栈空间、lea rdi, [rbp-xx] 取 buf 地址来确认。这与 12-03 心算偏移（已知布局算数值）互补：那题考'给了布局会算'，本题考'会从 IDA 把布局读出来'；cyclic（11-29 考过）是动态实测法，IDA 是静态分析法，两者互相印证——IDA 先估个大概，cyclic 精确修正。C 错：IDA 完全可以静态确定；A 凭猜极易因差几个字节导致 payload 错位。"
+    },
+    {
+      "id": "q5",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "格式化字符串",
+      "question": "判断程序是否存在格式化字符串漏洞，最直接的方法是发送测试串 '______'（若干占位符），若回显中出现一串栈地址（如 0x7ffd... 或 0x55...）而非原样字符串，说明 printf 把用户输入当成了格式串解析。漏洞确认后，利用'任意读'原语：让格式化串第 N 个参数恰好等于目标地址，用 ______ 就能把该地址处的内容按字符串读出（可用来读被读入内存的 flag 或任意内存）；而读取第 N 个参数'本身的值'（当作一个十六进制数打印，用于读 Canary、返回地址等栈上值）用 ______。校验泄露是否有效的一个特征是：64 位 libc 地址最高字节恒为 ______。",
+      "answer": [
+        "%p.%p.%p;%N$s;%N$p;0x7f",
+        "%p.%p.%p，%N$s，%N$p，0x7f"
+      ],
+      "explanation": "发 '%p.%p.%p'（或 '%x%x'）作为输入，若程序原样回显说明无漏洞；若输出的是一串栈地址，说明输入被当成格式串解析——存在格式化字符串漏洞（printf 的格式串参数用户可控）。两大任意原语：① 任意读 %N$s：把第 N 个参数当作地址，读该地址处的字符串（遇 \\0 停止），可用来读任意内存内容（如已被读入堆/bss 的 flag 文件内容）；② 任意读 %N$p：把第 N 个参数的值直接按十六进制数打印，用于读栈上的 Canary（靠最低字节 0x00 识别，12-02 考过）、main 返回地址（12-03 考过泄露 libc）等。两者的本质区别：%s 读'参数指向的地址处的内容'，%p 读'参数自身的值'。任意写则用 %N$hhn（12-02 考过原理）。64 位 libc 映射在 0x7f 开头的高地址区，最高字节恒 0x7f（32 位为 0xf7），是校验泄露解析是否正确的快速判据。与 11-30 确定 offset（利用第一步）、12-02 的 %hhn 写互补：本题考'判断漏洞存在 + 任意读原语'，是格式化字符串利用的前两步。"
+    },
+    {
+      "id": "q6",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "glibc 堆管理中 tcache 与 fastbin 是两个相似的快速分配链表（都管理小 chunk、都是单链表 LIFO 后进先出），但在多个关键特性上存在差异，这些差异直接决定了利用手法的不同。下列关于两者区别的说法错误的是？",
+      "options": [
+        "tcache 每个大小类最多缓存 7 个 chunk（默认 TCACHE_MAX_COUNT=7），填满后再 free 的同大小 chunk 进入 fastbin 或 unsorted bin；fastbin 没有 7 个的数量上限",
+        "tcache 取块时不做严格 size 校验，因此 tcache poisoning 可让 malloc 返回任意地址；fastbin 取块时严格校验取出 chunk 的 size 字段必须落在对应大小类范围内，所以 fastbin attack 目标地址附近必须有合法 size",
+        "tcache 是 glibc 2.26 引入的 per-thread 缓存（每个线程独立、无锁，更快），fastbin 是更早就存在的机制；两者都是单链表且 LIFO",
+        "tcache 和 fastbin 都没有任何 double free 检测，重复 free 同一个指针都不会报错"
+      ],
+      "answer": 3,
+      "explanation": "D 错：两者都有 double free 检测，且机制不同。tcache 2.29+ 引入 key 字段检测（12-03 考过）：free 进 tcache 时在 chunk 用户数据 +0x10 处写入 key（线程 tcache 标识），再次 free 同一指针时比较该 key，匹配则判定 double free 报错；绕过需两次 free 间 malloc 拿回该 chunk 或覆写 key 为非 tcache 值。fastbin 则在 free 时检查待 free chunk 是否已为当前 fastbin 链表的头节点（与链表头 top 比较），相同则报错。所以两者都不是'无检测'。A 正确（tcache 每大小类 7 个上限是其标志性特征）；B 正确（这是 tcache poisoning 能任意分配、而 fastbin attack 受 size 约束的根本原因——11-28 考过 fastbin 的 0x80/16 字节对齐校验）；C 正确（tcache 2.26 引入，per-thread 无锁；fastbin 更古老，两者均单链表 LIFO）。补充：safe-linking（2.32+）同时混淆 tcache 和 fastbin 的 fd。掌握这组区别才能正确选型：需要任意分配优先走 tcache（无 size 校验），但要同时绕 key（double free）和 safe-linking（需堆地址泄露）。与 12-01 的 tcache poisoning、11-28 的 fastbin attack 互补：那两题分别考各自的利用手法，本题做横向对比，帮你建立'tcache 与 fastbin 到底差在哪'的清晰认知。"
+    },
+    {
+      "id": "q7",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "内核利用基础",
+      "question": "现代 Linux 内核利用中，SMEP 和 SMAP 是两道针对'内核态访问用户态'的关键保护，常被一起提及但阻止的行为不同。关于二者的区别与绕过思路，下列说法正确的是？",
+      "options": [
+        "SMEP 阻止内核态（ring 0）执行位于用户态页的代码（使 ret2usr 失效），SMAP 阻止内核态读写位于用户态页的数据（使用户态 ROP 链失效）；SMEP 可用 ret2dir 绕过，SMAP 可借内核代码中的 stac/clac 指令临时开启访问窗口、或同样用 ret2dir 绕过",
+        "SMEP 阻止内核读用户数据，SMAP 阻止内核执行用户代码，两者作用恰好相反",
+        "SMEP 和 SMAP 同时开启后，内核 ROP 完全无法构造，只能放弃提权",
+        "SMEP/SMAP 只能通过修改内核启动参数关闭，CTF 环境下无法绕过"
+      ],
+      "answer": 0,
+      "explanation": "A 准确区分了两者：SMEP（Supervisor Mode Execution Prevention）阻止 ring 0 执行用户态页的代码 → 传统 ret2usr（控制 rip 跳到用户态 shellcode）失效；SMAP（Supervisor Mode Access Prevention）阻止 ring 0 访问（读/写）用户态页的数据 → 把 ROP 链/数据放在用户态失效。B 把两者说反了。C/D 错：并非无解。绕过思路：① ret2dir（12-01 考过原理）——利用内核把全部物理内存线性映射进内核地址空间的直接映射区，用户态数据在直接映射区有一份内核态可见副本，用副本地址布置 ROP 链与数据、执行内核 .text 的 gadget，同时不执行用户页（绕 SMEP）也不访问用户页（绕 SMAP）；② SMAP 在某些内核代码路径中会用 stac（临时允许内核访问用户态）/clac（恢复禁止）指令，若控制流经过含 stac 的路径，可在该窗口内访问用户态数据；③ 有任意写原语时走 modprobe_path 覆盖（12-03 考过）——执行的是内核以 root 启动的用户态脚本，不依赖内核执行/访问用户态，SMEP/SMAP 全开也能用。所以 SMEP+SMAP 全开 ≠ 无法提权，而是把路线逼向 ret2dir / modprobe_path / 纯内核态数据。与 12-01 的 ret2dir（展开怎么做）互补：那题讲 ret2dir 的实现，本题先辨析清楚 SMEP/SMAP 各自挡什么、为什么需要 ret2dir，是理解现代内核保护面的基础。"
+    },
+    {
+      "id": "q8",
+      "type": "fill",
+      "difficulty": "medium",
+      "topic": "ROP链构造",
+      "question": "程序 NX 开启（数据页不可执行）但仍想通过 shellcode getshell 时，可构造 ROP 链调用 libc 的 mprotect 把存放 shellcode 的页改为可执行，再跳过去执行——这称为 ret2mprotect。64 位下 mprotect 原型为 int mprotect(void *addr, size_t len, int prot)，三个参数依次走 ______、______、______ 寄存器；其中 addr 必须是 ______ 对齐的页起始地址（否则返回 -1 失败，故需把 shellcode 地址向下取整到页边界），prot 设为 ______（即 PROT_READ|PROT_WRITE|PROT_EXEC，rwx 权限）才能执行 shellcode。调用成功后把控制流转向 shellcode 地址即可。",
+      "answer": [
+        "rdi;rsi;rdx;页;7",
+        "rdi，rsi，rdx，页，7"
+      ],
+      "explanation": "ret2mprotect 是 NX 开启时'仍坚持用 shellcode'的绕过路线：用 ROP 调 mprotect 把 shellcode 所在页改成 rwx，再跳转执行。64 位参数依次走 rdi（addr）、rsi（len）、rdx（prot），需 pop rdi/rsi/rdx; ret gadget 传参（缺则用 ret2csu，12-02 考过）。addr 必须页对齐（4096 / 0x1000 边界）——mprotect 要求起始地址是页边界，所以要把 shellcode 所在地址向下取整（addr & ~0xfff），len 覆盖 shellcode 所在页（一般给 0x1000 或更大以保险）；prot=7 = PROT_READ(4)|PROT_WRITE(2)|PROT_EXEC(1)。调用成功返回 0，之后 ret 到 shellcode 地址执行。注意 16 字节栈对齐：调用 mprotect 前 rsp%16 应为 8，否则崩在 mprotect 内部（它也是 libc 函数）。与 11-29 的 ret2reg（NX 关闭时跳寄存器执行 shellcode）、11-30 的 ORW（seccomp 禁 execve 时读 flag）互补：ret2mprotect 解决'NX 开启但想用 shellcode'的场景。实战选型：若能泄露 libc，通常直接 ret2libc / one_gadget 更简单稳定；ret2mprotect 用于没有现成 getshell 函数、但能控制某页权限的情况（如 NX 可被 mprotect 改写）。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "ret2libc",
+      "question": "某 64 位程序已通过泄露算出 libc 基址，构造了 system('/bin/sh') 的 ROP 链，但发送后程序崩溃、没有拿到 shell。请系统列出至少 5 种常见失败原因，并给出对应的排查/验证方法（从地址解析、libc 版本、栈对齐、参数、两阶段返回、seccomp、PIE、Canary 等角度）。",
+      "answer": "ret2libc 链写出来却崩是实战最高频问题，按以下清单系统化排查：\n\n1. 泄露地址解析错误（最常见）：puts 泄露遇 0x00 截断，recvline 只收到 6~7 字节，u64 解析出错 → 排查：context.log_level='debug' 查看原始收发字节；用 leak.ljust(8, b'\\x00') 低位补零再 u64；检查解析出的地址最高字节是否为 0x7f（64 位 libc 特征），不是则接收/字节序有误。\n\n2. libc 版本选错（远程无附件题）：只用一个函数地址匹配到错误版本，所有偏移全错 → 排查：至少泄露 2 个函数地址（如 puts + read，或 puts + __libc_start_main）在 libc.rip 交叉验证锁定唯一版本（12-01 考过）；拿到 shell 后在靶机 ldd 或读 /proc/self/maps 确认 libc 路径与版本。\n\n3. 16 字节栈未对齐：64 位调用 system 前 rsp%16 应为 8，否则崩在 system 内部的 movaps → 排查：GDB 在 system 入口下断，p/x $rsp%16；若为 0x0，在 system 地址前插一个单字节 ret gadget 翻转对齐（12-03 考过）。\n\n4. rdi 参数未真正指向 /bin/sh：pop rdi 装载的地址算错，或 /bin/sh 偏移取错 → 排查：GDB 在 call system 前 i r rdi，再 x/s $rdi 确认确实是字符串 \"/bin/sh\"；确认 next(libc.search(b'/bin/sh')) 取到的偏移正确。\n\n5. 两阶段返回点错误：两阶段 ret2libc 第一阶段泄露后必须返回 main/vuln 重新接收第二阶段 payload（11-29 考过），若返回了一个不再接受输入的地址，第二阶段 payload 发不进去 → 排查：确认 Stage1 链末尾是 main/vuln 地址，且程序确实回到了输入点（看菜单/提示符是否重新打印）。\n\n6. system 被 seccomp 限制：程序开了 seccomp 禁用 execve，system 内部 execve 失败 → 排查：用 seccomp-tools 检测程序 seccomp 规则；若禁 execve，改走 ORW shellcode 读 flag（11-30 考过）。\n\n7. PIE 未处理：程序 PIE 开启时，plt/got/main 等地址都需加上泄露的程序基址，若用了未加基址的固定地址会崩 → 排查：checksec 确认 PIE 状态；泄露程序基址（12-03 考过）后所有程序内地址都加 code_base。\n\n8. Canary 未正确还原：Canary 开启时溢出 payload 中 Canary 槽填错会触发 __stack_chk_fail → 排查：先用格式化 %p 泄露 Canary（12-02 考过），在 payload 对应偏移精确填回正确值。\n\n排查流程：先用 debug 确认接收与解析正确（1、2），再 GDB 下断在 system 入口看对齐和参数（3、4），都对还失败就查 seccomp（6）与 PIE/Canary（7、8）。",
+      "explanation": "ret2libc 链写对了却没 shell，是初学者最容易卡住的地方——每个环节都可能出错，盲目重发无济于事。本题把最近 7 天散落在各题中的排查点汇总成一张系统清单：地址解析（截断/字节序，12-01/12-02）、版本匹配（12-01）、栈对齐（12-03）、参数（11-29）、两阶段返回（11-29）、seccomp（11-30）、PIE（12-03）、Canary（12-02）。训练的是'拿到崩溃后按什么顺序定位'的工程化能力，而不是凭感觉改。建议把这 8 条存为本地 checklist，每次 ret2libc 失败时逐条核对。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "保护机制",
+      "question": "某 64 位菜单题：checksec 为 NX enabled、Canary enabled、PIE enabled、Partial RELRO；存在 printf(buf) 格式化字符串漏洞（buf 在栈上，偏移已确定）和栈溢出（可覆盖返回地址），程序运行在远程、未提供 libc 附件。请设计完整 getshell 路线，说明每一步用什么原语、达到什么目的、为什么需要这一步，并解释本题与 11-29（PIE off + Canary off + 有 libc 附件）的经典两阶段 ret2libc 相比，多了哪些必须处理的约束。",
+      "answer": "本题比 11-29 的理想条件多了三层硬约束：Canary on（溢出前必须先泄露并精确填回 Canary，否则 __stack_chk_fail）、PIE on（程序基址随机，plt/got/main 等所有程序内地址都要加基址）、无 libc 附件（泄露后必须先锁定远程 libc 版本才能算准偏移）。格式化字符串漏洞恰好提供'任意读'原语，能一次性解决前两个泄露需求。\n\n完整路线：\n\n第一步：用格式化字符串泄露三类信息（任意读 %N$p / %N$s，本题 Q5 考过原语）\n- ① 泄露 Canary：发 %N$p 逐个读栈，找到那个最低字节为 0x00 的值（Canary 标志，12-02 考过），它位于当前函数 [rbp-0x8]，记录为 canary。\n- ② 泄露程序基址（绕过 PIE）：%N$p 读栈上 main 自身的返回地址或某个程序内指针，减去 elf.symbols 中对应符号的固定偏移得 code_base（12-03 考过 PIE 基址计算）；之后所有程序内地址 = code_base + 偏移。\n- ③ 泄露 libc 地址：%N$p 读栈上 main 的返回地址（指向 __libc_start_main 内部，12-03 考过），或 %N$s 读某个已调用函数的 GOT 表项（Partial RELRO 下 GOT 只读但可读），拿到 libc 地址 leak。\n\n第二步：锁定 libc 版本（无附件，12-01 考过）\n- 把 leak 拿到 libc.rip 查询；为提高准确率，最好再泄露一个函数地址（如 read + puts 两个 GOT，或 __libc_start_main）交叉验证，确定远程 libc 版本后取 system、'/bin/sh' 偏移。\n\n第三步：栈溢出 ret2libc\n- 计算 system_addr = libc_base + libc.sym['system']，binsh_addr = libc_base + next(libc.search(b'/bin/sh'))（12-02 考过这套算术）。\n- 构造溢出 payload：\n  b'A' * (buf 到 Canary 槽的偏移) + p64(canary) + b'B' * (Canary 槽到返回地址的偏移) + [ROP 链]\n- ROP 链（所有程序内 gadget 加 code_base）：pop rdi;ret → binsh_addr → ret gadget（16 字节对齐，12-03 考过）→ system_addr。\n- 也可改用 one_gadget：查对应版本的 one_gadget，验证约束（11-30 考过），不满足则用 ROP 布置或退回 system。\n\n第四步：发送 → io.interactive() 拿 shell。\n\n与 11-29 的对比（多出来的约束处理）：\n- 11-29：PIE off（地址固定，直接用 elf.plt/got/sym）、Canary off（padding 直达返回地址）、有 libc 附件（elf.libc 偏移零误差）→ 只需经典两阶段：puts 泄露 GOT → 返回 main → system。\n- 本题：Canary on → 必须先泄露 Canary 并在 payload 对应偏移精确还原（多一步泄露 + payload 插入 canary）；PIE on → 必须先泄露程序基址，所有程序内地址重算（多一步泄露 + 地址加 code_base）；无附件 → 必须先锁定 libc 版本，版本选错全链崩（多一步查询验证）。\n- 格式化字符串是本题的关键助力：它把 Canary 泄露、PIE 基址泄露、libc 泄露三件事一次完成（都靠 %p 读栈），省去为每个泄露单独构造 ROP 的麻烦。若没有格式化字符串，Canary 要逐字节爆破、PIE 基址要靠其他信息泄露，难度陡增。\n\n关键要点：所有泄露必须在同一次连接内完成（Canary 和各基址每次运行都随机），泄露后立即在同一连接发溢出 payload；若格式化输入点与溢出输入点是两个独立菜单功能，要规划好交互顺序——先在格式化点读完全部泄露，再到溢出点触发 ret2libc。",
+      "explanation": "这是一道综合约束升级题，把最近 7 天的单点知识串成一条面对真实远程题的完整链：格式化泄露 Canary（12-02）、PIE 基址计算（12-03）、栈返回地址泄露 libc（12-03）、无附件锁定版本（12-01）、两阶段 ret2libc（11-29）、栈对齐（12-03）。11-29 考的是'理想条件版'（PIE off + Canary off + 有附件），本题升级到'真实条件版'（PIE on + Canary on + 无附件），迫使用户理解每多一层保护就要多一步泄露或处理。核心训练的是'扫一眼 checksec 后，先想清要泄露几样东西、手上的原语能不能一次搞定'的规划能力——这是拿到新题前 5 分钟最关键的判断，比背某条具体链更重要。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "堆利用",
+      "question": "某 64 位菜单题（glibc 2.34+，已移除 __malloc_hook/__free_hook，safe-linking 开启）提供 malloc/free/edit/show，存在 UAF（free 后仍可 edit/show 该 chunk），无栈溢出、无格式化字符串。请设计从 UAF 到 getshell 的完整利用链，说明每一步的原语与目的；并解释为什么在 2.34+ 无 hook 环境下最终必须衔接 FSOP（House of Apple），以及 safe-linking 给这条链加了什么前置门槛。",
+      "answer": "glibc 2.34 移除 __malloc_hook/__free_hook 后，'任意分配 → 写 hook → 触发 getshell'这条老路断了，必须把任意写原语转化为'程序在某个时机发生的间接调用'——libc 中 abort 时遍历 _IO_list_all 调用 vtable 就是这样的位置（FSOP）。UAF 同时提供读和写两种原语，正好满足 safe-linking 的泄露需求和投毒需求。\n\n完整链：\n\n第一步：UAF 读 → 泄露堆地址（绕过 safe-linking 的门槛）\n- free 一个 chunk 进 tcache，用 show（UAF 读）读出其 fd 字段（已被 safe-linking 混淆）。\n- 仅凭混淆值无法还原真实 fd——必须先知道一个堆地址。可通过：① 程序的某次信息泄露拿到一个堆指针；② 或先做第二步泄露 libc，再从泄露中反推；③ 或泄露程序基址后找堆相关全局指针。\n- 拿到任意堆地址 heap_leak 后，推算目标 chunk 自身地址 A（heap 基址 + 固定偏移），用 safe-linking 解混淆公式 real_fd = (A >> 12) XOR fd_stored 还原链表结构（11-29/12-01 考过公式）。\n\n第二步：UAF 读 → 泄露 libc 基址（unsorted bin）\n- 填满对应大小类的 tcache（连续 free 7 个同大小 chunk），再 free 一个 → 该 chunk 落入 unsorted bin，其 fd/bk 被写成 main_arena 相关地址（libc 地址）。\n- 用 show（UAF 读）读出该 unsorted chunk 的 fd/bk → 得 main_arena 地址 → 减固定偏移得 libc_base（12-03 UAF 题提过原理，本题落实步骤）。\n- 远程无附件时用 libc.rip 锁定版本，取 system/one_gadget、_IO_list_all、_IO_2_1_stdout_、合法 vtable（_IO_wfile_jumps 等）偏移。\n\n第三步：UAF 写 → tcache poisoning 获得任意分配\n- 选一个已 free 在 tcache 中的 chunk A，用 edit（UAF 写）篡改其 fd，写入重混淆值 fake_fd = (A >> 12) XOR target（12-01 考过重混淆公式），target 是想让 malloc 返回的地址。\n- 注意改 fd 时不要破坏 +0x10 处的 key 字段（若需 double free 要先清 key，12-03 考过）。\n- 第一次 malloc 同大小 → 返回 A（A 出 bin），glibc 解混淆后链表头指向 target；第二次 malloc 同大小 → 返回 target → 获得向 target 写入的能力（通过 edit 写返回的 chunk）。\n\n第四步：任意分配 + 任意写 → 伪造 _IO_FILE 衔接 FSOP（House of Apple，11-28 考过 HOA2）\n- 把 malloc 分配到 libc 数据段的 _IO_list_all 附近或 stdout 附近（Full RELRO 只封 GOT，不保护普通数据段，仍可写），用 edit 写入伪造的 _IO_FILE_plus 结构体：\n  - vtable 指针指向 _IO_wfile_jumps + 偏移（落在合法 vtable 段内，绕过 2.24+ 的 vtable 校验），使 __overflow 槽落到 _IO_wfile_overflow；\n  - flags 等字段配合 'echo <命令>' 前缀满足 _IO_wfile_overflow 的内部判断条件（11-28 考过 echo 技巧与命令长度限制）；\n  - 把伪造 FILE 链入 _IO_list_all，或直接篡改 stdout 本身。\n- 也可先篡改 stdout 字段泄露更多 libc 数据（12-02 考过 stdout 泄露），辅助精确定位。\n\n第五步：触发 abort → getshell\n- 故意制造错误触发 abort：申请超大块使 malloc 失败、double free 触发检测等（本题无格式化串，从堆侧触发）。\n- abort → _IO_cleanup → _IO_flush_all_lockp 遍历 _IO_list_all → 调伪造 vtable 的 __overflow（_IO_wfile_overflow）→ 执行预设命令 → getshell（12-04 考过 FSOP 触发机制）。\n\n为什么 2.34+ 必须衔接 FSOP：\n- 移除 hook 后，没有'写一个全局函数指针、下次 malloc/free 就调用它'的快捷点了。\n- tcache poisoning 拿到的任意分配/任意写，必须投向一个'程序会在某时机间接调用'的函数指针位置——libc 中 abort 时遍历 _IO_list_all 调 vtable 正是这样的位置。\n- 所以现代堆题的标准结尾是：堆原语 → 任意分配/写 → 伪造/篡改 _IO_FILE → 触发 abort → FSOP getshell。\n\nsafe-linking 加的前置门槛：\n- 无堆地址泄露 → 无法解混淆读 fd（看不清链表），也无法重混淆写 fake_fd（投毒计算不出正确值）→ tcache poisoning 第一步就做不了。\n- 因此 UAF 读（泄露堆地址）是 UAF 写（投毒）的前置——读和写必须配合，这也是题目同时给 show 和 edit 时威力最大的原因。\n\n关键要点：整条链每一步都依赖前一步的泄露结果，必须在同一次连接内完成；UAF 是核心，show 负责泄露（堆地址 + libc），edit 负责篡改（投毒 + 伪造 FILE），两者缺一不可。",
+      "explanation": "本题把现代堆题（glibc 2.34+ 无 hook）的完整利用链从头到尾串起来：UAF 读泄露堆地址（过 safe-linking）+ 泄露 libc（unsorted bin）→ UAF 写做 tcache poisoning 拿任意分配 → 伪造 _IO_FILE 衔接 FSOP → 触发 abort getshell。最近 7 天分别考了链上的各个环节：12-01 的 tcache poisoning 链、12-03 的 UAF 概念与 unsorted bin 泄露原理、11-28 的 House of Apple 2、12-04 的 FSOP 触发机制、12-02 的 stdout 泄露，但都没有把它们组织成一条从漏洞到 shell 的有序决策链。本题训练的是'拿到一个现代堆题后，如何把零散原语组织成完整利用步骤'的全局视角，特别强调两个核心认知：① 2.34+ 移除 hook 后为什么终点一定是 FSOP（没有可直接写的函数指针了）；② safe-linking 如何制造'读 → 写'依赖（无堆地址泄露就无法投毒），从而理解为什么 UAF 题必须 show 和 edit 都能用。"
+    }
+  ]
+}
