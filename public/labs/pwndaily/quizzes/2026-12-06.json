@@ -1,0 +1,156 @@
+{
+  "date": "2026-12-06",
+  "title": "Pwn 每日一练 · Day 019",
+  "topics": [
+    "GDB调试",
+    "栈迁移",
+    "pwntools",
+    "内核利用基础",
+    "GOT/PLT",
+    "保护机制",
+    "IDA逆向",
+    "堆利用",
+    "one_gadget"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "GDB 中想让程序'倒着走'——从崩溃点往回回溯，找出是哪条指令把数据改坏了、或把控制流带偏了，应使用什么功能？下列说法正确的是？",
+      "options": [
+        "先用 target record-full（或 record full）开启执行记录（从当前点开始记录每条指令的副作用，支持回溯），之后用 reverse-stepi / reverse-nexti 反向单步、reverse-continue 反向继续到上一个断点；记录模式下程序以可回溯方式重放，适合定位'是谁改坏了数据'",
+        "反向调试直接 reverse-step 即可，无需任何准备；它能回到程序启动之前",
+        "反向调试只能在 gdbserver 远程模式下使用，本地无法用",
+        "record full 会记录所有内存读写但不影响性能，可以全程一直开着"
+      ],
+      "answer": 0,
+      "explanation": "反向调试（reverse debugging）的前提是先开启执行记录：target record-full（新版简写 record full）从当前执行点开始，把每条指令执行前后的状态（寄存器/内存变化）记录下来，之后才能'倒放'——reverse-stepi（反向单步进入，si 的反向）、reverse-nexti（反向单步跨过，ni 的反向）、reverse-continue（反向继续到上一个断点/观察点）、reverse-finish 等。典型用途：程序崩在某处，想知道'上一步是谁写坏了这块内存/把 rip 改了'——正向单步可能要走成千上万条指令，反向从崩溃点倒着回溯几步就到了元凶（配合 watchpoint：先 watch 某地址，再 reverse-continue 直接停在最后一次写入该地址的指令）。B 错：必须先开 record，且只能回到开启记录之后的点，回不到程序启动之前；C 错：本地、远程都能用；D 错：record 模式性能开销大（每条指令都要保存状态）且有缓冲区上限，通常只在需要回溯的小段开启，不全程开。rr（Record and Replay）是更高效的反向调试替代（系统调用级记录，开销远小于 GDB record），但 GDB 内置 record full 是无额外工具时的首选。与 12-03 条件断点、12-04 watch 观察点配合：watch 找到'值变了'，reverse-continue 找到'是谁改的'，构成高效的'篡改溯源'闭环。最近 7 天单步（12-05 ni/si）、观察点（12-04）、条件断点（12-03）都考了正向控制，本题补反向回溯能力。"
+    },
+    {
+      "id": "q2",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "栈迁移",
+      "question": "栈迁移（stack pivot）是把控制栈从原栈搬到攻击者可控区域的技术。关于其原理与适用场景，下列说法正确的是？",
+      "options": [
+        "常用 pivot gadget 有两类：leave; ret（等价于 mov rsp, rbp; pop rbp; 再 ret）和 pop rsp; ret；前者需要提前控制 rbp 指向目标栈，后者直接把栈顶切到指定地址。栈迁移用于：栈溢出只能覆盖很小区域（放不下完整 ROP 链）、原栈地址未知/不可写、或需要把链放到 bss/堆等可控区时",
+        "栈迁移就是把返回地址改成 shellcode 地址，和 ret2text 一样",
+        "pop rsp; ret 会同时修改 rbp，所以必须在它后面跟一个 leave",
+        "栈迁移只能用 leave; ret，不能用别的 gadget"
+      ],
+      "answer": 0,
+      "explanation": "栈迁移的本质是'改变 rsp 的指向'，让 ret 之后的取指/弹栈发生在攻击者布置好的新栈上。两类核心 gadget：① leave; ret = mov rsp, rbp; pop rbp; ret——把 rsp 设成当前 rbp 的值，再从新栈弹出 8 字节到 rbp，最后 ret 从新栈弹出返回地址。所以用它 pivot 需提前让 rbp 指向目标栈区域（溢出时把 saved rbp 槽覆盖成目标地址），然后 ret 到 leave;ret。② pop rsp; ret——直接把栈顶 rsp 切到紧跟其后那个栈槽里存放的地址，再 ret。固定 payload 模式：返回地址槽写 pop rsp;ret 地址，相邻高地址槽写目标栈地址，执行后 rsp 自动切到目标。适用场景：栈溢出只能覆盖返回地址及之后很小范围（原栈放不下完整 ROP 链）→ 把链布置到 bss/堆等可控大区域再 pivot 过去执行；或原栈地址未知、需要用已知地址的可控区。B 错：ret2text 是改返回地址跳到程序内代码，不改变 rsp；栈迁移是改 rsp。C 错：pop rsp;ret 不改 rbp；leave;ret 才改 rbp。D 错：两类都常用，按手上 gadget 选。本题 Q11（hard）会展开'栈迁移到 bss + ret2libc'的完整链，这里先把 gadget 原理讲透。最近 7 天未单独考过栈迁移，12-05 q9 仅把它列为无输出场景的备选，本题补全概念。"
+    },
+    {
+      "id": "q3",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "pwntools 的 ROP 模块可自动在 ELF 中搜索 gadget 并拼接调用链：创建对象用 ______(elf)（传入 ELF 对象，它会扫描程序内可用 gadget）；想生成'调用某函数并传参'的链用 rop.______('system', ['/bin/sh 地址'])（自动找 pop rdi 等 gadget 装载参数）；查看生成的链用 rop.______()（打印地址与注释）；最终把链打成字节串拼进 payload 用 ______(rop) 或 rop.chain()。PIE 下要先设置 elf.address 再建 ROP，地址才是运行时真实地址。",
+      "answer": [
+        "ROP;call;dump;flat",
+        "ROP，call，dump，flat"
+      ],
+      "explanation": "pwntools 的 ROP 类是手写 ROP 链的'自动档'，省去自己用 ROPgadget 找 pop rdi、算偏移的麻烦。rop = ROP(elf) 扫描 elf 中的 gadget 并建立索引（也可传 libc：ROP(elf.libc) 搜 libc 内 gadget）。rop.call('system', [binsh]) 会自动找 pop rdi;ret 装载 /bin/sh 地址、再压入 system 地址，生成等价于 [pop_rdi, binsh, system] 的链；传多个参数时它会依次找 pop rsi、pop rdx 等。rop.dump() 以可读形式打印链（每个 gadget 地址 + 它做了什么 + 参数值），调试时核对链是否拼对非常有用。打成字节串：flat(rop) 或 rop.chain() 返回 bytes，直接拼到 padding 后发送。注意：① 它找的是程序/libc 内已有的 gadget，若没有对应 pop 寄存器 gadget 会报错（此时需手写或用 ret2csu）；② 64 位下它不会自动处理 16 字节栈对齐，必要时手动 rop.raw(ret_gadget) 插一个 ret 翻转对齐；③ PIE 下要先 elf.address = code_base 再建 ROP，地址才是运行时真实地址。与 12-01 手写 cyclic、12-02 ELF 取地址、12-03 心算对齐互补：手写给你完全控制，ROP 模块给你速度——简单链（调一两个函数）用模块省时，复杂约束链手写更可控。"
+    },
+    {
+      "id": "q4",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "内核利用基础",
+      "question": "现代 Linux 内核开启 KASLR 后，内核基址每次启动随机化，内核 ROP 必须先泄露内核基址才能定位 commit_creds、modprobe_path 等符号。下列关于泄露内核基址的说法错误的是？",
+      "options": [
+        "若 /proc/kallsyms 可读（或通过信息泄露读出其内容），可直接拿到符号绝对地址，如 grep commit_creds /proc/kallsyms 得到运行时地址，减去该符号在 vmlinux 中的偏移即得内核基址",
+        "dmesg / 内核日志、驱动打印、oops 报错栈中常直接打印内核指针（函数地址/全局变量地址），可从中取一个已知符号的运行时地址算基址（很多发行版已用 %pK 隐藏，但 CTF 环境常未隐藏）",
+        "通过内核漏洞的信息泄露（如越界读、格式化 %p 读内核栈）读出一个内核地址，再反查对应符号偏移算基址",
+        "KASLR 下内核基址完全无法泄露，只能靠暴力枚举所有可能的基址"
+      ],
+      "answer": 3,
+      "explanation": "D 错：KASLR 并非不可泄露，相反有多种泄露手段——这正是内核利用第一步几乎都是'泄露内核基址'的原因。A 正确：/proc/kallsyms 保存所有内核符号的运行时绝对地址，若可读（root 或未设 kptr_restrict）直接读；CTF 题目常把它作为信息源。B 正确：内核日志（dmesg）、驱动调试输出、panic/oops 栈回溯里经常直接打印内核指针；许多发行版用 %pK 打印（受 kptr_restrict 控制，非 root 显示为 0），但 CTF 环境常关闭限制或漏洞进程有 root 权限。C 正确：内核漏洞本身的越界读/格式化读，能把内核栈上的返回地址、全局指针等读出来，拿到一个已知符号的运行时地址即可算基址（基址 = leak - 符号在 vmlinux/System.map 中的偏移）。补充：泄露到内核地址后，要判断它属于哪个符号——可用本地对应版本的 vmlinux 或 /proc/kallsyms 比对偏移；也可利用'内核基址按页/更大粒度对齐'缩小范围。KASLR 与 KPTI（12-04）、SMEP/SMAP（12-05）配合：KASLR 让你不知道地址，KPTI/SMEP/SMAP 让你知道地址也不能直接用，三者叠加抬高内核利用门槛。与 12-01（拿到基址后 commit_creds）、12-03（modprobe_path 定位需基址）衔接：那两题默认你已有基址，本题补'基址怎么来'。"
+    },
+    {
+      "id": "q5",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "GOT/PLT",
+      "question": "32 位 PIE 程序中，PLT 桩通过 jmp *offset(%ebx) 访问 GOT 表项跳转，因此执行 PLT 桩前必须保证 ______ 寄存器指向 GOT 基址（函数 prologue 常含 push %ebx; call __x86.get_pc_thunk.bx; add $offset, %ebx 来设置它）。若栈溢出覆盖到了 saved ebx 槽，必须在 payload 的 saved ebx 位置填回运行时 ______（需先泄露程序基址算出），否则 jmp *offset(%ebx) 因 ebx 错误跳飞、段错误。若函数 prologue 没有 push %ebx（不保存/依赖 ebx），则 ______（需要/不需要）手动设置 ebx。",
+      "answer": [
+        "ebx;GOT基址;不需要",
+        "ebx，GOT 基址，不需要"
+      ],
+      "explanation": "32 位 PIE（位置无关可执行）与 64 位不同：32 位没有 RIP 相对寻址，PLT 桩访问 GOT 用 jmp *GOT_OFFSET(%ebx)——以 ebx 为基址 + 固定偏移定位 GOT 表项，所以 ebx 必须在调用 PLT 前指向 GOT 基址（通常 ebx = _GLOBAL_OFFSET_TABLE_ 的运行时地址）。编译器在函数 prologue 自动生成设置 ebx 的代码（push ebx 保存原值 → call 取当前 EIP → add 算 GOT 基址 → 存 ebx），函数返回前 pop ebx 恢复。栈溢出构造 ROP 时，若覆盖了 saved ebx 槽，就要在该槽精确填回运行时 GOT 基址：运行时 GOT 基址 = 泄露的程序基址 + GOT 固定偏移（可由 readelf 查到 _GLOBAL_OFFSET_TABLE_ 的偏移）。否则 ret 到 PLT 桩后 ebx 是垃圾值，jmp *offset(%ebx) 解引用错误地址 → SIGSEGV。若目标函数 prologue 不含 push %ebx（不保存 ebx，即它不依赖 ebx，或调用约定下 ebx 由调用者负责），则溢出未触及 ebx、PLT 调用前 ebx 仍是正确值，不需要手动设置——所以实战要先看反汇编确认被溢出函数是否 push ebx。这是 32 位 PIE ROP 独有的坑，64 位用 RIP 相对寻址、PLT 不依赖某个寄存器，因此没有这个问题（64 位 PIE 只需泄露程序基址重算地址，12-03 考过）。最近 7 天的 GOT/PLT 题（12-04 延迟绑定、11-28 可写性）都是通用或 64 位视角，本题补 32 位 PIE 特有的 ebx 约束。"
+    },
+    {
+      "id": "q6",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "保护机制",
+      "question": "关于 Canary（栈金丝雀）保护的绕过手法，下列说法错误的是？",
+      "options": [
+        "泄露法：若有格式化字符串或任意读原语，用 %p 读栈找到最低字节为 0x00 的那个值（Canary 标志），在溢出 payload 的对应偏移精确填回正确 Canary，绕过 __stack_chk_fail 校验（12-02 考过）",
+        "爆破法：若程序是 fork 出子进程处理请求的服务（fork server），每个子进程的 Canary 与父进程相同且 fork 不重置，可逐字节爆破 Canary——猜对程序不崩溃，猜错则崩溃，从而确定正确值",
+        "覆写法：若存在栈溢出能覆盖 Canary 槽，直接把 Canary 改成任意值即可绕过，因为 Canary 校验只在函数返回时做、溢出时不检查",
+        "若程序 fork 子进程但 Canary 在 fork 后重新随机化（极少数情况），爆破法失效，只能走泄露"
+      ],
+      "answer": 2,
+      "explanation": "C 错：Canary 的校验机制是——函数 prologue 把 TLS 中的 Canary 拷贝到栈上 [rbp-0x8]，函数 epilogue 返回前把栈上这个值与 TLS 中的原值比较，不等则调用 __stack_chk_fail 报错。所以溢出时把 Canary 改成任意值没用，因为返回前会和 TLS 里的'真'Canary 比对——只有填回正确值才能过。要绕过必须'知道正确值'（泄露或爆破）或'让校验不发生'。A 正确：最常用，格式化 %p 读栈找最低字节 0x00 的值（Canary 规范要求最低字节为 0x00，防止被字符串函数泄露，12-02 考过），填回即可。B 正确：fork server 模型下父进程启动时生成一次 Canary，fork 出的子进程继承同一份且不重新生成（fork 复制内存），所以每个子进程 Canary 相同；逐字节爆破利用'猜对不崩、猜错崩'，因最低字节固定 0x00，只需爆破 3~7 字节，远程可行。D 正确：若 fork 后重新随机化（题目特殊处理），爆破无意义，只能靠泄露原语。补充：Canary 还可通过'覆盖 __stack_chk_fail 的 GOT'绕过（Partial RELRO 下 GOT 可写，把它改成 ret 或 gadget，让校验失败时不 abort）。本题把 Canary 绕过的'泄露/爆破/改GOT'几种手法横向对比，12-02 只考了泄露一种，角度是'总览选型'。"
+    },
+    {
+      "id": "q7",
+      "type": "fill",
+      "difficulty": "medium",
+      "topic": "IDA逆向",
+      "question": "在 IDA Pro 中想临时修改某条指令或字节来辅助验证（如把 jz 改成 jnz 跳过检查、把 call 改成 NOP、修复花指令），使用菜单 Edit → Patch program → ______（把当前指令改成指定汇编）/ ______（修改当前位置字节）/ ______（把选中区域填充为指定字节，常用 0x90 NOP）；这些修改默认只在 IDA 数据库（IDB）中生效，要真正写回磁盘上的二进制文件需执行 Edit → Patch program → ______（应用补丁到输入文件，会生成原文件副本）。修改后若反汇编未自动更新，可按 ______ 键取消定义再按 C 重新识别该区域。",
+      "answer": [
+        "Assemble;Change byte;Fill with bytes;Apply patches to input file;U",
+        "Assemble，Change byte，Fill with bytes，Apply patches to input file，U"
+      ],
+      "explanation": "Edit → Patch program 子菜单是 IDA 本地 patch 验证的入口：Assemble 把光标处指令改成你写的汇编（IDA 自动汇编成机器码写回）；Change byte 直接改当前位置的原始字节；Fill with bytes 把一段选中区域批量填成指定字节（最常用填 0x90 即 NOP 来抹掉某段指令）。这些操作默认只改 IDB（IDA 数据库视图），不影响磁盘上的原文件——要把改动落到可执行文件，选 Apply patches to input file，它会创建一个原文件的副本并写入补丁（不要直接覆盖原件，留备份）。修改后若反汇编没有立即刷新，按 U 取消该处定义、再按 C 重新识别为代码（12-04 考过 U/D/C/A 纠正识别），即可看到更新后的指令。典型用途：① 把 canary 检查、关键分支判断 NOP 掉，本地跑一遍确认其余逻辑/溢出点是否如分析所想（验证思路，非实战利用）；② 修复花指令：先 U 再手动 patch 成正确字节，再 C 让 IDA 重新反汇编；③ 把调用危险函数的 call patch 成 NOP，观察程序行为变化辅助定位漏洞。注意 patch 只是辅助分析手段，不能替代真正的漏洞利用——远程靶机你改不了它的二进制。最近 7 天 IDA 题考了读栈帧（12-05）、U/D/C/A（12-04）、标注热键（12-03），本题补 patch 这一'修改验证'能力。"
+    },
+    {
+      "id": "q8",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "House of Force 是一种古老的堆利用技术：通过溢出篡改 top chunk 的 size 字段为一个巨大值（如 -1），再申请一块超大内存，使 top chunk 指针覆盖到目标地址，从而实现任意分配。关于它在现代 glibc 中的命运，下列说法正确的是？",
+      "options": [
+        "现代 glibc（2.29+）对 top chunk 增加了 size 合法性检查（top size 必须满足对齐、不小于请求、且在合理范围内），篡改 top size 为超大值会在下次 malloc 时被检测并 abort，House of Force 在现代 glibc 上失效",
+        "House of Force 在所有 glibc 版本上都有效，只要能溢出覆盖 top chunk 的 size",
+        "现代 glibc 移除了 top chunk，所以 House of Force 无的放矢",
+        "House of Force 失效的原因是 safe-linking 混淆了 top chunk 的 fd"
+      ],
+      "answer": 0,
+      "explanation": "A 正确：House of Force 的核心假设是'top chunk 的 size 字段可被任意篡改且不被校验'。现代 glibc 加入了对 top chunk 的检查（top size 必须对齐、必须足够大且在合理范围），把 top size 改成 0xffffffffffffffff 这类超大值会触发检测 → abort，因此 House of Force 在较新 glibc（约 2.29+ 起逐步加固）上失效，属于过时技术。B 错：现代版本已封死。C 错：top chunk 依然存在（每个 arena 顶部的剩余大块），只是其 size 被严格校验。D 错：safe-linking 混淆的是 tcache/fastbin 的 fd 指针，与 top chunk 无关；House of Force 失效是因为 top size 检查，不是 safe-linking。补充：同样属于'现代 glibc 淘汰'的还有 House of Spirit（需绕过一系列检查）、__malloc_hook/__free_hook 覆写（2.34 移除，12-05 考过）、老版本 fastbin attack 的无 size 校验等。做堆题时先确认 glibc 版本：版本老（2.23 及更早，如 Ubuntu 16.04）可用 House of Force、fastbin attack 无 size 校验、改 hook；版本新（2.27+，尤其 2.34+）则要走 tcache poisoning + FSOP（12-05 考过现代链）。本题与 12-04 的 chunk size 标志位（理解 size 字段低 3 位）互补：那题讲 size 字段怎么读，本题讲 top size 被篡改会触发什么校验，帮你建立'哪些技术在现代 glibc 还能用'的版本敏感性。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "one_gadget",
+      "question": "泄露 libc 基址后想用 one_gadget getshell，但 one_gadget 工具输出的候选都带有约束（例如 [rsp+0x40]==NULL、rax==0、rcx==0 等），当前寄存器/栈状态不满足。请说明如何判断约束是否满足，以及不满足时如何用 ROP 链布置出满足条件的状态？给出关键思路与示例。",
+      "answer": "one_gadget 的约束本质是'跳转到该 gadget 入口那一刻，某些寄存器或栈位置必须是指定值'，否则 gadget 内部执行会因空指针解引用等崩溃。处理分三步：\n\n1. 读出约束：执行 one_gadget libc.so.6，列出若干候选，每个候选附约束，例如：\n   0x45216 execve(\"/bin/sh\", rsp+0x30, environ)\n   constraints:\n     [rsp+0x30] == NULL\n     rax == NULL\n   含义：跳到 0x45216 前，栈顶 rsp+0x30 处必须为 0、rax 必须为 0。\n\n2. 判断当前是否满足：GDB 在 one_gadget 入口下断，运行到断点后逐个检查——p/x $rax、x/gx $rsp+0x30 看是否符合约束。若满足，直接跳即可。\n\n3. 不满足时用 ROP 布置：\n   - 寄存器约束（rax==0 / rcx==0 等）：在 ROP 链中、one_gadget 地址之前插入 pop rax; ret（或对应寄存器的 pop）+ p64(0)，把目标寄存器清零；若没有 pop rax; ret，可用 xor eax, eax 类 gadget、或调用一个返回 0 的函数。\n   - 栈位置约束（[rsp+0x30]==NULL）：one_gadget 执行时 rsp 指向你的 ROP 链末尾之后的栈区域，[rsp+0x30] 就是链往后 0x30 字节处的值——只要布置 ROP 链时把从 one_gadget 起算偏移 0x30 的那个位置填成 0（或在链后填充足够多的 0 字节）即可满足。\n   - 多个约束：选一个'布置成本最低'的候选（约束少、且所需 gadget 程序/libc 里有）。若所有候选约束都难满足，退回构造 system('/bin/sh') 的 ROP 链（更通用，12-05 q9 排查清单覆盖）。\n\n示例（约束 rax==0 且 [rsp+0x40]==NULL）：\n   payload = padding + p64(pop_rax) + p64(0) + p64(ret_align) + p64(one_gadget) + b'\\x00'*0x40\n   其中 pop_rax 把 rax 清 0，链后填 0x40 个 0 字节保证 [rsp+0x40]==NULL（注意 one_gadget 处 rsp 的精确位置，可能需微调偏移），ret_align 保证 16 字节对齐（12-04 考过对齐同样适用于 one_gadget）。\n\n关键要点：约束检查的是'跳转前瞬间'的状态，ROP 链就是用来在那一瞬间把寄存器/栈摆到要求的值；布置完务必用 GDB 在入口下断复核，而不是凭计算直接发。与 12-04（one_gadget 是什么 + 要对齐）互补：那题讲'为什么需要泄露 + 对齐'，本题讲'约束不满足时怎么动手摆'。",
+      "explanation": "one_gadget 写出来却崩，很多时候不是地址错而是约束没满足——12-04 提了'约束存在并要对齐'，本题补上实操：怎么读约束、怎么用 GDB 判断、怎么用 ROP 清零寄存器和填 0 栈位。训练的是'看到 one_gadget 输出的那串 constraints 不慌，知道逐条布置'的能力。注意约束里的 rsp 偏移是相对 one_gadget 执行瞬间的栈顶，而你的 ROP 链从溢出点到 one_gadget 之间压了多少个 8 字节会改变 rsp，所以填 0 的位置要算准——这也是为什么建议 GDB 下断复核。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "堆利用",
+      "question": "某 64 位现代堆题（glibc 2.32+，safe-linking 开启）提供 malloc/free/edit，但没有 show（无 UAF 读），存在 UAF 写（free 后仍可 edit 该 chunk，可篡改 free chunk 的 fd）。没有任何输出函数、没有格式化字符串、没有栈溢出。要做 tcache poisoning 必须先泄露堆地址（safe-linking 要求），但没有读原语。请说明此时还有哪些手段可以获得堆地址或绕过 safe-linking 的'需已知堆地址'要求（至少 2 种），并说明为什么 UAF 读 + UAF 写同时存在时利用最省事。",
+      "answer": "tcache poisoning（12-01 考过）的核心是改 free chunk 的 fd 让 malloc 返回目标地址，但 safe-linking（2.32+）把 fd 混淆为 fd_stored = (chunk_addr >> 12) XOR real_fd——解混淆读 fd 需要已知 chunk 自身地址，重混淆写 fd 也需要已知 chunk 地址。所以'无 UAF 读'时，拿到堆地址是头号难题。以下是无读原语时的替代手段：\n\n手段一：部分覆写（partial overwrite）fd 的低字节\n- safe-linking 只混淆 fd，不混淆 size；UAF 写只能改 fd 的某些字节时，可只覆写 fd 的低 1~2 字节（不碰高字节），把目标 chunk 指向堆内'附近'的另一个位置。\n- 关键不变量：堆地址虽然随机，但低 12 位（页内偏移）是固定的，且同一次运行中相邻 chunk 的地址差固定。所以覆写低 2 字节（最多 0xffff 范围）就能把 fd 改到堆内一个可预测的位置，无需知道完整堆地址——配合堆布局让那个位置恰好是你想分配的 chunk，即可完成 poisoning。若需精确落在某偏移，可爆破低字节（堆低 12 位固定，范围有限）。\n\n手段二：利用程序自身的指针存储/输出副作用\n- 虽然没有 show，但程序可能在某些操作中把堆地址打印出来（如菜单打印 chunk 编号时夹带地址、日志输出、错误信息），或把堆指针存到某个可被其他原语读到的位置——仔细审计程序行为，找'间接泄露堆地址'的口子。若程序有把用户输入回显的功能，即便不是 show，也可能带出指针值。\n\n手段三：爆破 ASLR 堆基址的低熵部分\n- 堆 ASLR 的熵在 32 位较低、64 位较高，但堆地址的页内偏移（低 12 位）固定，且 glibc 堆起始有一定对齐规律（常以页边界 0x...000 结尾附近）。对于只需要'在堆内某处有一个合法 chunk'的攻击（如 House of Spirit 伪造 chunk），可爆破低若干位。若目标是把 fd 指向一个已知偏移的堆内位置（如 tcache_perthread_struct 附近），可利用'堆内结构相对位置固定'，只需知道堆基址的近似值。\n\n手段四：改走不需要堆地址泄露的路线\n- 若完全拿不到堆地址，放弃 tcache poisoning，改用：① 篡改已有 chunk 的内容影响程序逻辑（不分配新地址）；② 若能填满 tcache 让 chunk 进 unsorted bin，unsorted bin attack 向全局变量写一个 libc 地址（不需要堆地址，12-05 提过原理），再衔接 FSOP；③ 若能控制 chunk 内容被程序当作函数指针/虚表调用，直接劫持该调用点。\n\n为什么 UAF 读 + UAF 写同时存在最省事（12-05 现代堆链）：\n- UAF 读（show）能直接读出 free chunk 被混淆的 fd，配合一次已知的堆地址（或从泄露反推）即可解混淆还原真实链表结构，并推算任意 chunk 的自身地址——拿到 chunk 自身地址后，重混淆写 fd 的计算就有了底数，tcache poisoning 第一步直接成立。\n- 没有 UAF 读时，既看不清链表（不知道 fd 指向哪），也算不出 chunk 自身地址，只能靠部分覆写/爆破/间接泄露绕弯子——难度和不稳定性都大得多。\n- 所以现代堆题给 show + edit 是'标准配置'（12-05 q11 那条链），只给 edit 不给 show 的题就是故意加难度，要你用上偏门手段。\n\n关键要点：safe-linking 的本质门槛是'必须知道一个堆地址'；无读原语时的核心思路是'利用堆地址低 12 位固定 + 同运行内相对偏移固定'这两个不变量，通过部分覆写低字节在堆内重定向，把'需要知道完整地址'降级为'只需要知道偏移'。",
+      "explanation": "12-01 考了 tcache poisoning 的标准链（默认有 UAF 读泄露堆地址），12-05 考了现代堆完整链（UAF 读 + UAF 写都有）。本题故意抽掉 UAF 读，逼你思考'safe-linking 要求的堆地址泄露在没有读原语时怎么替代'——这是区分'只会抄标准链'和'理解原理后能变通'的关键。核心不变量是'堆地址低 12 位页内偏移固定 + 同次运行内堆结构相对位置固定'，由此衍生出部分覆写低字节、爆破低位、间接泄露等手段；若都行不通则放弃 tcache poisoning 改走 unsorted bin attack 等不需要堆地址的路线。理解这道题，才算真正理解 safe-linking 加的门槛到底卡在哪。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "栈迁移",
+      "question": "某 64 位程序：NX enabled、Canary disabled、PIE disabled、Partial RELRO；存在栈溢出，但溢出点只能覆盖到返回地址及之后很小一段（原栈上放不下完整的'泄露 → 回 main → system'两阶段 ROP 链）；程序在 .bss 段有一块可写缓冲区 bss_buf，且某次输入能把任意数据写入 bss_buf（已知其绝对地址）。请用栈迁移设计完整 getshell 路线，说明如何布置 bss 上的新栈、选哪个 pivot gadget、如何处理对齐，以及为什么需要分两次输入。",
+      "answer": "这是典型的'栈空间不足 → 把 ROP 链搬到 bss 再 pivot 过去执行'的场景。PIE/Canary 都关，地址固定，简化为：在 bss 上布置好完整链，用一次栈溢出触发 pivot 把 rsp 切到 bss，然后在 bss 链上完成两阶段 ret2libc。\n\n整体结构：需要两次输入（因为 pivot 本身要消耗一次溢出，而 bss 链要提前布置好）。\n\n第一次输入：把完整 ROP 链写入 bss_buf（不触发溢出，只是往 bss 写数据）\n- bss_buf 地址已知（PIE 关，直接用 elf.symbols['bss_buf'] 或 bss 段地址 + 偏移）。\n- 在 bss 上布置新栈内容（新栈也向低地址增长，布置时留好栈顶空间）：\n  阶段 1（泄露 libc）：pop_rdi → elf.got['puts'] → elf.plt['puts'] → 回到 vuln/main 的地址。\n- 阶段 2 链（getshell）需要等阶段 1 泄露后、知道 libc 基址才能算出 system 和 /bin/sh 地址，所以通常阶段 2 留到第二次输入再写。\n\n第二次输入：触发栈迁移（栈溢出，覆盖返回地址），并写入阶段 2 链\n- 选 pivot gadget：\n  ① 若有 leave; ret：溢出时把 saved rbp 槽覆盖成 bss_buf 地址（让 rbp 指向 bss），返回地址写 leave; ret 地址。leave 执行 mov rsp, rbp（rsp 切到 bss_buf）→ pop rbp（从 bss_buf 弹出 8 字节到 rbp，所以 bss_buf 起始 8 字节要预留/填 0）→ ret（从 bss_buf+8 弹出链首 gadget）。因此 bss 布置应为：[rbp 预留 8 字节][pop_rdi][got.puts]...\n  ② 若有 pop rsp; ret：溢出返回地址槽写 pop rsp;ret，紧邻高地址槽写 bss 链起始地址，ret 后 rsp 直接切到该地址、再 ret 弹出链首 gadget（Q2 考过这个固定模式），更干净（不吃额外字节）。\n- 对齐：bss 新栈的 rsp 切过去后，调用 puts/system 前仍要满足 rsp%16==8（12-03 考过）。pivot 改变了 rsp，对齐状态要重新算——在链首按需插一个 ret gadget 微调，GDB 在 puts/system 入口下断 p $rsp%16 验证。\n\n为什么分两次输入：\n- 第一次：写 bss 阶段 1 链（数据准备）。\n- 第二次：拿到泄露算出 libc 基址后，写阶段 2 链到 bss，并用栈溢出触发 pivot（控制流切换）。\n- 栈溢出那一次的 payload 很短（只需覆盖 saved rbp/ret 到 pivot gadget），所以'原栈放不下长链'的问题被绕开——长链在 bss，溢出只负责'把 rsp 扳过去'。\n\n泄露与 getshell：\n- 阶段 1 bss 链：pop rdi;ret → elf.got['puts'] → elf.plt['puts'] → elf.symbols['vuln']。puts 输出 GOT 中 puts 的真实地址 → recv 解析 → 算 libc_base。\n- 阶段 2：回到 vuln 后，把阶段 2 链（pop rdi → /bin/sh → ret 对齐 → system）写入 bss 并再次 pivot 执行。system_addr = libc_base + libc.sym['system']，binsh = libc_base + next(libc.search(b'/bin/sh'))。\n- 若 bss 空间足够且能动态回填，也可第一次把阶段 1+2 占位都写在 bss，阶段 1 泄露后用 edit/写原语把 libc 地址填进阶段 2 占位——但通常仍需两次交互，因为泄露前不知道 libc 地址。\n\n关键要点：\n- pivot 的目标地址必须已知且可写（bss 满足，PIE 关地址固定；若 PIE 开需先泄露程序基址）。\n- leave;ret pivot 会 pop rbp，bss 链首 8 字节被 rbp 吃掉，要预留；pop rsp;ret 不吃额外字节，更干净。\n- 新栈对齐要重新检查，不能沿用原栈的对齐判断。\n- 与 12-05 的 ret2mprotect、11-29 的两阶段 ret2libc 对比：那两题原栈放得下链，本题原栈放不下，用栈迁移把战场搬到 bss——核心是 Q2 的 gadget 原理在真实约束下的应用。",
+      "explanation": "这道题把 Q2（栈迁移 gadget 原理）落地到真实约束：原栈空间不足 + bss 可写可控 = 用栈迁移把 ROP 链搬到 bss 执行。最近 7 天的 ret2libc 题（11-29/12-03/12-05）都默认原栈放得下完整链，本题抽掉这个条件，逼你用栈迁移。训练的是'当溢出长度不够时，不要死磕把链塞进原栈，而是换个战场（bss/堆）布置链再 pivot 过去'的思路——这也是很多'溢出长度受限'题的标准解法。理解 leave;ret 会吃 rbp、pop rsp;ret 更干净、新栈对齐要重算这三个细节，才能写出不崩的 pivot 链。"
+    }
+  ]
+}
