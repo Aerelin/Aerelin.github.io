@@ -1,0 +1,156 @@
+{
+  "date": "2026-12-08",
+  "title": "Pwn 每日一练 · Day 021",
+  "topics": [
+    "seccomp",
+    "保护机制",
+    "GDB调试",
+    "IDA逆向",
+    "GOT/PLT",
+    "ROP链构造",
+    "libc地址泄露",
+    "堆利用",
+    "格式化字符串"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "seccomp",
+      "question": "某 64 位程序疑似开启了 seccomp（限制可用系统调用），想精确知道哪些 syscall 被禁止、默认动作是什么，最直接的工具与判断方法是？",
+      "options": [
+        "用 seccomp-tools dump ./pwn（或 seccomp-tools）解析程序的 seccomp BPF 规则，列出每条规则匹配的 syscall 号与对应动作（SCMP_ACT_KILL 杀进程 / SCMP_ACT_ERRNO 返回错误 / SCMP_ACT_TRAP 触发 SIGSYS / SCMP_ACT_ALLOW 放行）；也可运行时用 strace 观察哪个 syscall 被拦截（返回 EPERM 或被杀）",
+        "用 checksec 就能看到 seccomp 规则详情",
+        "seccomp 一旦开启就禁止所有 syscall，程序必然崩溃，无法调试",
+        "seccomp 只禁止 execve，其他 syscall 一律放行，不需要检测"
+      ],
+      "answer": 0,
+      "explanation": "seccomp 是 Linux 内核的系统调用过滤机制（用 BPF 规则匹配 syscall 号与参数），CTF 中常用来禁 execve 逼选手改走 ORW 读 flag。seccomp-tools dump <binary> 会静态解析二进制中的 seccomp 规则（解析 prctl(PR_SET_SECCOMP) / seccomp() 调用安装的 filter），输出每条规则：匹配哪个 syscall、动作是什么。动作含义：SCMP_ACT_KILL / SCMP_ACT_KILL_PROCESS（杀进程）、SCMP_ACT_ERRNO(n)（让 syscall 返回错误码 n）、SCMP_ACT_TRAP（发 SIGSYS）、SCMP_ACT_LOG（仅记录）、SCMP_ACT_ALLOW（放行）。最常见的 CTF 配置是只 allow 少数 syscall（read/write/open/exit 等），其余 KILL——尤其禁 execve(59)。运行时也可用 strace ./pwn 观察：被禁的 syscall 会显示 +++ killed by SIGSYS +++ 或返回 -1 EPERM。确认禁 execve 后，getsell 改走 ORW（open-read-write 读 flag，见 q11）。B 错：checksec 只显示 PIE/RELRO/CANARY/NX 等保护，不解析 seccomp BPF；C 错：seccomp 是白/黑名单选择性过滤，不是全禁；D 错：seccomp 可禁任意 syscall，不只 execve。与 12-03 的 ORW shellcode 互补：那题讲'禁 execve 时写什么'，本题讲'怎么确认禁了哪些'，是 seccomp 题的第一步。"
+    },
+    {
+      "id": "q2",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "保护机制",
+      "question": "关于 glibc 的 FORTIFY_SOURCE 保护机制，下列说法正确的是？",
+      "options": [
+        "FORTIFY_SOURCE（编译选项 -D_FORTIFY_SOURCE=2）在编译期把 gets/strcpy/sprintf/memcpy 等不安全函数替换为带长度检查的 __*_chk 变体，要求调用处能在编译期得知目标缓冲区大小；若写入会超出缓冲区，__chk 函数会调用 __fortify_fail 终止程序",
+        "FORTIFY_SOURCE 是运行时随机化机制，与 ASLR 类似",
+        "FORTIFY_SOURCE 开启后所有栈溢出都被完全杜绝，无法再利用",
+        "FORTIFY_SOURCE 只能防止堆溢出，对栈溢出无效"
+      ],
+      "answer": 0,
+      "explanation": "FORTIFY_SOURCE 是编译期的'加固包装'：-D_FORTIFY_SOURCE=2（配合 -O1 及以上优化）让编译器把 strcpy 替换为 __strcpy_chk(dst, src, __builtin_object_size(dst))，若编译器能在编译期确定 dst 的大小（且 src 长度已知会越界），或运行时 __chk 检测到写入超过 dst 可用大小，就调 __fortify_fail → abort。它能拦掉一部分'编译期可见'的溢出（如 strcpy 固定长字符串到小缓冲区）。B 错：它不是随机化，是编译期替换；C 错：它只在'目标大小编译期可知'时生效——若目标大小运行时才确定（如动态分配、指针传参丢失大小信息），__builtin_object_size 返回 (size_t)-1，__chk 退化不检查，溢出仍可发生；所以 FORTIFY_SOURCE 不是万能，存在绕过。D 错：它对栈、堆、全局缓冲区的溢出都能在条件满足时检查，不限于堆。checksec 会显示 FORTIFY 状态。识别方法：看导入表是否有 __stack_chk_fail（那是 Canary）和 __*_chk / __fortify_fail（那是 FORTIFY）。最近 7 天覆盖了 NX/RELRO/Canary/PIE/ASLR，本题补上 FORTIFY_SOURCE 这个第五大编译期保护，完善保护机制全景。"
+    },
+    {
+      "id": "q3",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "想调试一个已经在运行中的进程（如远程靶机本地拉起后、或 daemon 模式的程序），或想在另一台机器上运行被调试程序、在本机 GDB 连接调试，应使用 GDB 的什么能力？下列说法正确的是？",
+      "options": [
+        "附加到已运行进程用 gdb -p <pid>（或启动 gdb 后 attach <pid>）；跨机调试用 gdbserver：目标机运行 gdbserver :1234 ./pwn，本机运行 gdb ./pwn 后 target remote <目标IP>:1234 连接，之后所有调试命令在本机执行、程序在目标机跑",
+        "GDB 只能调试由它自己启动的程序，不能附加到已运行进程",
+        "gdbserver 需要在本机和目标机都安装完整 GDB 才能工作",
+        "attach 到进程后程序会立即终止，无法继续运行"
+      ],
+      "answer": 0,
+      "explanation": "attach 是 GDB 调试'已在运行'进程的方式：先拿到目标进程 pid（ps/top/pgrep），再 gdb -p pid 或进入 gdb 后 attach pid——GDB 会暂停该进程并加载符号，之后可下断、单步、继续。注意 attach 需要权限（同用户或 root），且 ptrace 可能被 yama 限制（/proc/sys/kernel/yama/ptrace_scope）。gdbserver 用于'程序跑在一台机器、调试器在另一台'：目标机只需装 gdbserver（轻量），运行 gdbserver :1234 ./pwn（监听 1234 端口）；本机 gdb ./pwn（带符号的同一二进制）后 target remote 目标IP:1234 连接，程序实际在目标机执行，本机发命令、收结果。典型用途：调试远程靶机上崩溃但本地无法复现的问题，或在嵌入式/无图形环境跑程序、在本机调试。B 错：attach 正是为此设计；C 错：目标机只需要 gdbserver 小工具，不需要完整 gdb；D 错：attach 后程序暂停（SIGSTOP），输入 continue 可继续运行，不会终止。最近 7 天 GDB 考了 x（12-01）、watch（12-04）、条件断点（12-03）、反向调试（12-06）、core dump（12-07）、set args（12-02）、vmmap（12-07）、单步（12-05），本题补上 attach / gdbserver 这两个'调试运行中/远程进程'的入口。"
+    },
+    {
+      "id": "q4",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "在 IDA Pro 的 Hex-Rays 反编译（F5 伪代码）视图中，由于变量类型推断不准确（如把指针当成 int、把结构体当成普通数组），伪代码常常难以读懂。想手动修改变量/函数的类型让反编译结果更清晰，应使用什么操作？",
+      "options": [
+        "把光标放在变量/函数上按 Y 键（Set type），在弹出对话框中输入正确的 C 类型（如把 int v4 改成 char *v4，或改成 struct node *v4）；按 T 键可从已有类型/结构体中选择。类型修正后 Hex-Rays 会重新反编译，指针解引用、结构体字段访问会变得准确可读",
+        "只能修改汇编指令的类型，伪代码中的变量类型无法修改",
+        "用 N 键重命名变量就能自动推断出正确类型",
+        "必须退出 IDA 重新加载才能改变量类型"
+      ],
+      "answer": 0,
+      "explanation": "Hex-Rays 的反编译质量很大程度取决于类型信息。IDA 初始推断常不准（如把 char* 当 int、把结构体指针当整数），导致伪代码里出现大量无意义的指针运算和强制转换。手动修正类型是提升可读性的关键：把光标放到变量/函数/参数上按 Y（Set type），输入正确的 C 类型声明（如 char *v4、struct task_struct *task、int (__fastcall *)(void *, size_t)），Hex-Rays 会立即重新反编译，指针解引用（*v4、v4[0]）、结构体成员（task->pid）就会以正确形式显示。T 键打开类型选择器，可从已定义的类型/结构体中挑选（需先在 Structures 窗口创建结构体）。配套操作：在 Structures 窗口（Shift+F9）创建/导入结构体（如 FILE、task_struct），再用 Y 把变量设为该结构体指针，成员访问立刻清晰。B 错：伪代码变量类型完全可改；C 错：N 只是重命名（改名字不改类型），类型要靠 Y；D 错：Y 即时生效无需重载。与 12-03 的 N/;/Tab（重命名/注释/切视图）、12-04 的 U/D/C/A（纠正识别）、12-06 的 patch（改指令）互补：本题补'修正类型让反编译可读'，是读复杂伪代码（如内核结构体、堆管理结构）的高效手段。"
+    },
+    {
+      "id": "q5",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "GOT/PLT",
+      "question": "动态链接 ELF 中，______ 节存放的是'非函数类'的重定位项（如全局符号 stdout、stdin 的指针、某些全局变量的地址），在 Partial RELRO 下加载后被设为只读；______ 节存放的是延迟绑定（lazy binding）用到的函数指针表项，对应每个导入函数，首次调用前存 PLT 回退地址、解析后存真实地址，Partial RELRO 下仍可写。用 readelf -r 查看重定位表时，R_X86_64_GLOB_DAT 类型的项落在 ______ 节，R_X86_64_JUMP_SLOT 类型的项落在 ______ 节。（依次填四个节区名）",
+      "answer": [
+        ".got;.got.plt;.got;.got.plt",
+        ".got，.got.plt，.got，.got.plt"
+      ],
+      "explanation": "这是 .got 与 .got.plt 两张表'存什么'的本质区别，比只记'谁可写'更底层。.got 存 GLOB_DAT 重定位项：全局数据符号的地址解析（如 stdout、stdin、__progname 等全局指针，以及非函数的外部变量），这些在加载时就解析好（不需要延迟绑定），Partial RELRO 下加载完被 mprotect 成只读。.got.plt 存 JUMP_SLOT 重定位项：每个导入函数一个表项，是延迟绑定的落点——首次调用前指向 PLT 内部 push reloc_idx; jmp PLT[0] 的回退指令，dl_runtime_resolve 解析后写入真实函数地址（12-04 考过这个流程），Partial RELRO 下 .got.plt 保持可写。readelf -r 输出按重定位类型区分：GLOB_DAT → .got，JUMP_SLOT → .got.plt。Full RELRO 下两者合并、全部加载时解析并只读，.got.plt 可能不再以独立节存在。利用含义：① 泄露 GOT 时，读 .got.plt 中某个已调用函数的表项得其 libc 真实地址；② 篡改时，Partial RELRO 下只能写 .got.plt 的函数表项（把某函数改成 system），.got 的全局指针只读；③ 注意 stdout 这类全局指针在 .got 里（只读），而篡改 stdout 结构体（_IO_2_1_stdout_）本身在 libc 数据段（可写），是两回事（12-02 考过 stdout 泄露）。最近 7 天考了 RELRO 等级判定（12-02）和延迟绑定流程（12-04），本题补'两张表各自存什么、重定位类型怎么对应'，帮你精确定位要读/写哪个表项。"
+    },
+    {
+      "id": "q6",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "ROP链构造",
+      "question": "SROP（Sigreturn-Oriented Programming）是一种用极少量 gadget 就能控制全部寄存器与指令指针的技术。关于其原理，下列说法正确的是？",
+      "options": [
+        "攻击者只需一个能把 rax 设为 15（x86-64 的 sigreturn 系统调用号）并执行 syscall 的 gadget（如 pop rax; ret + syscall），然后在栈上布置一个伪造的 sigcontext 帧；调用 sigreturn 时，内核会从栈上弹出这个帧，一次性恢复所有通用寄存器、RIP、RSP、CS/SS/RFLAGS 等，从而跳到攻击者指定的 RIP 并按布置好的寄存器状态执行——相当于用一个 syscall 完成了'设置所有寄存器 + 跳转'",
+        "SROP 需要大量 pop 寄存器 gadget 才能设置各个寄存器，和普通 ROP 没有区别",
+        "sigreturn 系统调用号在 x86-64 上是 59（execve），和 execve 是同一个",
+        "SROP 只能用于泄露地址，不能用于 getshell"
+      ],
+      "answer": 0,
+      "explanation": "SROP 的精妙在于利用内核的 sigreturn 系统调用——它本来用于信号处理返回时恢复进程上下文，会从栈上读取一个完整的 sigcontext（含所有通用寄存器 + RIP + RSP + CS/SS/RFLAGS 等）并全部加载到 CPU。攻击者伪造这个帧，就能'一个 syscall 控制一切'：在帧里把 RIP 设为想跳的地址、把 rdi/rsi/rdx 设为想要的参数、把 rax 设为目标 syscall 号，然后让 sigreturn 加载帧 → 直接执行目标。前提 gadget 极少：只要能把 rax 置 15（x86-64 sigreturn 号；32 位是 119/0x77）并触发 syscall。典型 gadget 组合：程序里恰好有 pop rax; ret 和 syscall; ret（或 32 位的 int 0x80）。B 错：SROP 的价值正是'不需要一堆 pop gadget'，一个 sigreturn 顶一堆；C 错：x86-64 上 sigreturn=15、execve=59，完全不同；D 错：SROP 常用于 getshell（在帧里布置 execve 参数，见 q10）或任意寄存器状态。pwntools 提供 SigreturnFrame 自动构造帧：frame = SigreturnFrame(); frame.rax = 59; frame.rdi = binsh; frame.rsi = 0; frame.rdx = 0; frame.rip = syscall_addr，再 flat 打包。与 12-02 的 ret2csu（缺 gadget 时凑参数）互补：ret2csu 仍需程序里有 csu gadget，SROP 连 csu 都不需要，只要 rax+syscall；但 SROP 需要能在栈上放下完整 sigframe（约 248 字节），且某些场景受栈布局限制。最近 7 天只在 12-01 决策表里提过一句 SROP，本题把原理讲透。"
+    },
+    {
+      "id": "q7",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "libc地址泄露",
+      "question": "有时需要泄露'栈地址'（而非 libc 地址）：例如栈迁移需要一个已知的可写栈地址、或 NX 关闭时想把 shellcode 放栈上执行需知栈地址。请说明 libc 中的全局指针 __environ 为何能用来泄露栈地址：它指向哪里？为什么那个值是栈地址？如何通过任意读原语读出它？拿到栈地址后能做什么？给出关键思路。",
+      "answer": "原理：libc 中导出一个全局指针变量 __environ（也写作 environ / _environ），它的值是 char **，指向进程环境变量数组 envp 的起始位置。而 envp（以及 argv）在进程启动时被内核布置在栈的顶部附近（高地址端）——也就是说，__environ 里存的那个指针，本身就是一个指向栈上某处的地址。所以只要能读出 __environ 的值，就拿到了一个栈地址。\n\n如何读出：\n- __environ 位于 libc 的数据段，其地址 = libc 基址 + 固定偏移（可用 readelf -s libc.so.6 | grep environ 或 pwntools libc.sym['__environ'] 查到偏移）。\n- 拿到 libc 基址后（用其他手段先泄露 libc，如读 GOT 或栈 main 返回地址，12-03 考过），算出 __environ 的运行时地址。\n- 用任意读原语读该地址处的 8 字节：有格式化字符串时，让格式化串的某个参数等于 __environ 地址并按指针值读出（注意 __environ 是指针而非字符串，应读其值）；有越界读/任意读时直接 read(__environ_addr, buf, 8)。\n- 读出的 8 字节值 = 栈上 envp 数组的地址（一个 0x7ffd... 开头的栈地址）。校验：64 位栈地址典型以 0x7ff 开头。\n\n拿到栈地址后能做什么：\n- 栈迁移（stack pivot）：需要一个已知且可控的栈地址作为新栈顶，泄露的栈地址配合偏移可定位当前函数栈帧，或直接把链布置到栈上已知区域再 pivot 过去（12-06 考过栈迁移）。\n- NX 关闭时栈 shellcode：需要知道 shellcode 放在栈上的哪个地址才能跳过去执行，泄露栈地址后按偏移算出 shellcode 地址，ret2reg / 直接跳转。\n- 精确定位栈上数据：算出 Canary、返回地址等在栈上的绝对地址，配合格式化字符串 %N$p 或任意读写精确命中。\n- 配合 ret2libc：若同时控制栈内容，已知栈地址可布置更复杂的链。\n\n关键要点：\n- __environ 泄露的是'一个栈地址'，不是 libc 地址；它解决的是'需要栈地址'的场景，与泄露 libc 基址互补（通常先泄露 libc 定位 __environ 偏移，再读它拿栈地址，两步走）。\n- 类似的栈地址来源还有：程序自身的 argv（栈上）、Linux 下可读 /proc/self/maps 泄露（需能读文件）。\n- 远程环境下栈 ASLR 使栈地址随机，必须在同一连接内泄露后立即使用，不能跨连接复用。\n- 若完全没有读原语，__environ 这条路走不通——它依赖任意读。",
+      "explanation": "'需要栈地址'的场景（栈迁移、NX 关栈 shellcode）经常被初学者忽略，以为只能泄露 libc。libc 的全局指针 __environ 天然指向栈上的 envp，是泄露栈地址的标准来源——只要先有 libc 基址定位它，再用任意读读一次即可。最近 7 天的泄露题都聚焦在'泄露 libc 地址'（GOT 12-02/12-06、main 返回地址 12-03、stdout 12-02）和'泄露堆地址'（12-06），但没有专门讲'泄露栈地址'的手段。本题补上 __environ 这条，并说明它的用途（栈迁移/栈 shellcode/精确定位），与 libc 泄露、堆泄露并列，形成完整的'三类地址泄露'认知：libc 地址（算函数偏移）、堆地址（过 safe-linking）、栈地址（栈迁移/栈 shellcode）。"
+    },
+    {
+      "id": "q8",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "fastbin attack 与 tcache poisoning 都是篡改 free chunk 的 fd 让 malloc 返回目标地址，但两者在'取出时的校验'上有关键区别，直接决定利用难度。关于 fastbin attack，下列说法正确的是？",
+      "options": [
+        "fastbin 取块时会严格校验：目标 chunk 的 size 字段必须与当前 fastbin 的大小索引匹配（满足对齐且落在 fastbin 范围内），所以 fastbin attack 要求目标地址附近必须有一个'合法的 size 字段'，否则 malloc 会检测到 size 异常而 abort；而早期 tcache（glibc 2.26-2.31）取块不做 size 校验，可返回几乎任意地址，这是 tcache poisoning 比 fastbin attack 更强的根本原因",
+        "fastbin 和 tcache 取块时都不校验 size，两者任意分配能力完全相同",
+        "fastbin attack 只能用于泄露地址，不能用于任意分配",
+        "fastbin 的 double free 检测比 tcache 更宽松，更容易绕过"
+      ],
+      "answer": 0,
+      "explanation": "A 准确点出了两者的核心差异。fastbin 取块时，glibc 会检查取出 chunk 的 size 必须落在对应 fastbin 大小类的范围内（16 字节对齐、满足 fastbin 最大尺寸限制），否则报错——这意味着 fastbin attack 不能让 malloc 返回任意地址：目标地址处（chunk 头位置）必须有一个看起来合法的 size 字段。攻击者通常要找一个已有 size 的位置（如某个全局变量、GOT 附近恰好有符合大小的字节），或提前布置一个伪造 size。而 tcache 在 2.32 之前取块时不校验 size（只校验链表和 key），所以 tcache poisoning 能让 malloc 返回几乎任意地址（只要能写 fd），威力更大。2.32+ 两者都加了 safe-linking（需堆地址泄露才能改 fd），但 size 校验的差异仍在：fastbin 始终校验 size，tcache 仍不校验，现代 tcache poisoning 的任意分配能力依旧更强，只是多了 safe-linking 门槛。B 错：两者 size 校验不同；C 错：fastbin attack 的目的就是任意分配；D 错：fastbin double free 检测（与链表头比较）和 tcache key 检测是不同机制，各有绕过法，不能简单说谁更宽松。与 12-05 的 tcache vs fastbin 横向对比（数量上限等特性）互补：那题比较了多个特性，本题专门深入 fastbin attack 的 size 校验对'目标地址选址'的实际影响——做 fastbin attack 时首要任务就是'找一个目标地址处有合法 size 的位置'，这是它比 tcache 麻烦的关键。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "格式化字符串",
+      "question": "利用格式化字符串篡改一个 libc 地址（如 GOT 表项或某个函数指针）时，不一定非要把 8 字节全部写完，可以只覆写低 2~3 个字节（partial overwrite，部分覆写）。请说明：为什么只改低字节有时足够？它依赖 ASLR 的什么特性？适用场景和局限是什么？给出关键思路。",
+      "answer": "partial overwrite 的核心依据：ASLR 对 libc 的随机化是'模块整体平移'，且随机化的粒度有限——libc 基址的低若干位（通常低 12 位页内偏移，在某些系统上更多位）是固定/可预测的，符号在 libc 内的偏移更是完全固定。因此，一个已知 libc 地址（如泄露到的某函数 GOT 值）与你想改到的目标地址（如 system 或一个 one_gadget），它们的'高位'往往相同（因为同属 libc、基址相同），只有'低位'不同。只覆写低位就能把地址重定向到目标。\n\n为什么只改低 2~3 字节：\n- 最低 2 字节（0x0000~0xffff）：完全由符号偏移决定，与 ASLR 无关（页内偏移固定）。如果原函数和目标函数在 libc 中的偏移差落在 0xffff 以内（即同属一个 64KB 区间，高字节相同），只改最低 2 字节就能精确命中，100% 成功、无需爆破。\n- 最低 3 字节：覆盖范围 0xffffff（16MB）。libc 基址的第 3 字节（bit 16-23）在某些系统上也可能被 ASLR 随机化，若目标与原地址的第 3 字节相同（通过泄露确认），改低 3 字节也确定命中；若不同则需要爆破这一字节（256 种可能，远程可重试）。\n\n适用场景：\n- 想把某 GOT 表项（如 printf）改成同一 libc 中偏移相近的函数（如 system），且泄露确认两者高字节一致 → 只改低 2 字节。\n- 想改到一个 one_gadget，其与原函数地址高字节一致 → 部分覆写。\n- 64 位地址最高字节恒为 0x00，部分覆写低字节天然避开了'地址含 0x00 导致格式化串截断'的问题（12-02 纯格式化链讲过截断），减少写次数、payload 更短更稳。\n\n局限：\n- 依赖原地址与目标地址的高位相同——若偏移差超过 0xffff（不在同一 64KB），低 2 字节覆盖不到，必须改低 3 字节（且可能要爆破第 3 字节），甚至全写。\n- 必须先泄露一个相关地址，确认高位一致后才能安全部分写；盲写低位可能命中错误地址导致崩溃。\n- 爆破第 3 字节需要服务可重连（fork server 或崩溃即重启），成功率受熵限制。\n\n关键思路：partial overwrite 不是'少写几个字节图省事'，而是利用'libc 内符号相对偏移固定 + ASLR 高位同模块共享'这两个不变量，把'需要知道完整地址'降级为'只需要知道/覆盖低位'——和 safe-linking 利用堆地址低 12 位固定（12-06 考过）是同一类思路：抓住地址中固定不变的部分，只处理变化的部分。实战中先泄露确认高位一致，再决定覆写几个字节。",
+      "explanation": "partial overwrite 是格式化字符串（以及堆地址覆写）中的高效技巧，最近 7 天在 12-06（堆地址部分覆写绕过 safe-linking）和 12-02（提过一句可减少 0x00 截断问题）出现过，但没有专门讲清'为什么只改低字节可行'的 ASLR 原理。本题把它讲透：核心是 libc 内符号相对偏移固定、同模块地址高位共享，所以覆写低位就能重定向；最低 2 字节确定命中、低 3 字节可能需爆破。训练的是'利用地址结构的不变量减少写入量、规避截断'的优化能力。注意它与 12-06 堆部分覆写的区别：那题是利用堆地址低 12 位固定在堆内重定向，本题是利用 libc 符号偏移固定在 libc 内重定向，原理相通但对象不同。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "ROP链构造",
+      "question": "某 64 位程序：NX enabled、Canary disabled、PIE disabled、Partial RELRO；存在栈溢出可控制返回地址；逆向发现程序内只有两个可用 gadget：pop rax; ret 和 syscall; ret（没有 pop rdi/rsi/rdx，没有 csu gadget），也没有任何输出函数可借用。未提供 libc 附件，但可通过栈上残留泄露 libc 基址。请用 SROP 设计 getshell 路线，说明 sigreturn 帧需要布置哪些字段、如何构造，以及为什么仅靠这两个 gadget 就能完成原本需要一堆 pop 才能做到的事。给出关键思路与示例。",
+      "answer": "本题的约束'只有 pop rax;ret + syscall;ret'是 SROP 的经典适用场景：普通 ROP 凑不齐 rdi/rsi/rdx 参数、也没法跳 system（连 pop rdi 都没有），但 SROP 用一个 sigreturn 就能一次性设置所有寄存器 + RIP。\n\n前提：先泄露 libc 基址（用格式化字符串读栈上 main 返回地址，或栈溢出带出栈数据，12-03 考过），定位程序内 syscall;ret 指令的地址（gadget 已知），并在可写内存（bss/栈）布置字符串 '/bin/sh\\0'。\n\n路线：构造两次 syscall——第一次 sigreturn 设置好 execve 的参数与 RIP，第二次执行 execve。\n\n步骤：\n1. 布置 '/bin/sh\\0' 到已知可写地址 bss_buf（PIE 关，地址固定）：用一次 read(0, bss_buf, 8) 写入，或利用程序已有输入功能写入。\n2. 构造 SigreturnFrame（pwntools 自动生成），关键帧字段：\n   - frame.rax = 59                    # execve 系统调用号\n   - frame.rdi = bss_buf               # '/bin/sh' 字符串地址\n   - frame.rsi = 0                     # argv = NULL\n   - frame.rdx = 0                     # envp = NULL\n   - frame.rip = syscall_ret_addr      # 帧加载后 RIP 指向 syscall; ret，去执行 execve\n   - frame.rsp = 一个可读可写的合法地址  # sigreturn 后用（给个 bss/栈上的安全地址即可）\n   （pwntools 的 SigreturnFrame 会自动填充 CS/SS/RFLAGS 等其余字段为合法值，无需手算）\n3. 第一阶段 payload（触发 sigreturn）：\n   - 用 pop rax;ret 把 rax 设为 15（x86-64 sigreturn 号），然后 ret 到 syscall;ret。\n   - payload = padding + p64(pop_rax) + p64(15) + p64(syscall_ret) + flat(frame)\n   注意：syscall;ret 执行 sigreturn 时，内核从当前 rsp 处读取 sigcontext 帧——所以 flat(frame) 必须紧跟在 syscall_ret 之后的栈上，即 syscall 执行瞬间 rsp 指向 frame 起始。\n4. sigreturn 执行：内核读 frame → 把 rax=59、rdi=bss_buf、rsi=0、rdx=0 加载进寄存器 → RIP 跳到 syscall;ret → 执行 execve('/bin/sh', NULL, NULL) → getshell。\n5. io.interactive() 拿 shell。\n\n为什么两个 gadget 就够：\n- 普通 ROP 要设置 rdi/rsi/rdx 各需一个 pop 寄存器 gadget（本题没有），还要跳 system（需知道 libc 中 system 地址 + 对齐）。\n- SROP 把'设置所有寄存器'这件事外包给内核的 sigreturn：你只负责在栈上写好帧里的寄存器值，内核 sigreturn 替你把它们全部装进 CPU——相当于用 rax=15 这一个 syscall，换来了'任意设置全部寄存器 + 任意设置 RIP'。\n- pop rax;ret 只用来把 15 装进 rax（触发 sigreturn），syscall;ret 用来执行 sigreturn；两个 gadget 都有，链就成立。\n- 唯一前置是能在栈上放下完整 sigframe（约 248 字节，64 位 ucontext 结构大小）——栈溢出长度要够，本题假设够。\n\n补充与对比：\n- 若连 pop rax;ret 都没有，但有任意写原语，可考虑把 15 写到某位置再触发；或改用其他路线。\n- 与 ret2libc 对比：ret2libc 需要泄露 libc + 凑参数 gadget + 对齐；SROP 需要泄露 libc（定位 syscall 与 bss）+ 足够栈空间放 frame，但对 gadget 数量要求极低。\n- 与 ret2csu（12-02）对比：ret2csu 仍需程序自带 csu 函数；SROP 不需要。\n- 注意：sigreturn 后 RIP 跳到的 syscall;ret 执行 execve，execve 成功则进程映像被替换、后续 ret 无意义；execve 失败则会继续 ret 到 frame 里 rsp 指向的后续内容，所以 rsp 最好指向安全区域。\n\n关键要点：SROP 的本质是'伪造信号上下文，借内核 sigreturn 恢复机制一次性控制全部寄存器'。只要有 pop rax + syscall，就能在 gadget 极度匮乏时完成 getshell；pwntools 的 SigreturnFrame 省去手算 248 字节帧结构的麻烦。理解了 sigreturn 会'从栈上读帧然后全量恢复寄存器'，就理解了为什么一个 syscall 能顶一堆 pop gadget。",
+      "explanation": "这是 SROP 的实战落地题，把 q6 的原理用到真实约束（只有 pop rax + syscall gadget、无输出、无附件）上。最近 7 天的 ROP 题要么默认 gadget 充足（ret2libc/ret2csu），要么 gadget 极少时只在 12-01 决策表里提了一句 SROP。本题专门训练'gadget 不够时想到 SROP'，并讲清 SigreturnFrame 要布置哪些字段（rax=59 / rdi=binsh / rsi=0 / rdx=0 / rip=syscall）、payload 怎么排（pop rax<-15 → syscall → frame）、为什么 sigreturn 能一个顶一群。核心认知：SROP 不是替代 ret2libc 的通用路线，而是'gadget 极度匮乏（凑不齐参数寄存器）'时的专用解——看到程序里只有 rax+syscall 类 gadget，第一反应就该是 SROP。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "格式化字符串",
+      "question": "某 64 位菜单题：checksec 为 NX enabled、Canary enabled、PIE disabled、Partial RELRO；存在 printf(buf) 格式化字符串漏洞（buf 在栈上，偏移已确定）和栈溢出（可覆盖返回地址）；运行在远程、未提供 libc 附件；程序开启了 seccomp，用 seccomp-tools 检测到 execve 系统调用被 KILL（其余 read/write/open/close 等放行）。请设计完整 getshell 路线，重点说明 seccomp 禁 execve 这个约束如何改变了'最后一步'，并对比两种可行的最终读 flag 方式（ORW shellcode vs ROP 调 open/read/write）。",
+      "answer": "先盘点原语与约束：\n- 原语：格式化字符串 = 任意读（%N$p / %N$s）+ 任意写（%hhn）；栈溢出 = 控制流。\n- 保护：Canary on（溢出前要先泄露并填回）、PIE off（程序内地址固定，plt/got/bss 已知）、Partial RELRO（.got.plt 可写）、NX on（不能直接在栈/堆执行 shellcode）。\n- 硬约束：seccomp 禁 execve → system('/bin/sh') 和 one_gadget（内部都走 execve）全部失效，最后一步不能拿交互式 shell，必须改走'读 flag 并输出'。\n- 无附件 → 泄露后锁定 libc 版本（12-01 考过）。\n\n完整路线：\n\n第一步：用格式化字符串泄露信息（任意读）\n- ① 泄露 Canary：%N$p 读栈找最低字节 0x00 的值（12-02 考过），用于溢出时精确填回。\n- ② 泄露 libc 基址：%N$p 读栈上 main 返回地址（__libc_start_main+xxx，12-03 考过），或 %N$s 读某个已绑定函数的 GOT（Partial RELRO 下 GOT 可读）。\n- ③ 锁定 libc 版本：泄露 2 个以上函数地址在 libc.rip 交叉验证（12-01 考过），取 open / read / write 三个函数的偏移（注意不再需要 system）。\n（PIE off，程序内 gadget / bss 地址固定，无需泄露程序基址。）\n\n第二步（关键改变）：最后一步不 getshell，改读 flag\nseccomp 禁 execve 后，最终 payload 从'调 system(\"/bin/sh\")'改为'读 /flag 并写到标准输出'，有两种方式：\n\n方式 A：ROP 链直接调用 open / read / write（ret2libc，推荐）\n- 算好 open_addr / read_addr / write_addr = libc_base + 各偏移。\n- 构造 ROP 链：\n  1. open(rdi='/flag' 地址, rsi=0)：需 pop rdi、pop rsi gadget；把 '/flag\\0' 布置到已知地址（写入 bss 或栈上已知位置）。\n  2. read(rdi=fd, rsi=bss_buf, rdx=0x100)：fd 是 open 返回值（在 rax 里，需一个 mov rdi, rax; ret 类 gadget 把 fd 搬到 rdi；缺则想其他办法），把 flag 读进 bss。\n  3. write(rdi=1, rsi=bss_buf, rdx=0x100)：把 flag 输出到 stdout。\n- 需要的 gadget：pop rdi / rsi / rdx（或 ret2csu 凑，12-02 考过）、mov rdi,rax（衔接 fd）。若缺 pop rdx 用 ret2csu。\n- 优势：不需要可执行内存（NX on 无所谓），纯 ROP，稳定，每步可 GDB 下断看返回值。\n\n方式 B：ret2mprotect + ORW shellcode\n- 先用 ROP 调 mprotect 把某页（如 bss 或堆页）改成 rwx（12-05 考过 ret2mprotect），再把 ORW shellcode 写进去、跳过去执行 open-read-write。\n- 比方式 A 多一步 mprotect，且需要布置 shellcode、处理对齐，更复杂；仅在方式 A 缺关键 gadget（如实在凑不齐三个参数 + fd 衔接）时才考虑。\n- ORW shellcode 逻辑（12-03 考过 syscall 号）：open(2) → read(0) → write(1)。\n\n第三步：溢出触发，分阶段\n- 阶段 0（格式化泄露）：在格式化输入点完成 Canary + libc 泄露（必须同一连接内）。\n- 阶段 1（溢出）：payload = b'A'*偏移 + p64(canary) + padding + [ORW ROP 链]，发送 → open/read/write 执行 → flag 输出 → recvall() 接收。\n- 因为不进交互 shell，接收完 flag 输出即可，不需要 io.interactive()。\n\n为什么 seccomp 改变了最后一步：\n- system() 和 one_gadget 最终都调用 execve(59) 执行 /bin/sh，seccomp 直接 KILL 掉 → 拿不到 shell。\n- 但 read / write / open 没被禁 → 仍然能读文件写屏幕 → 用 ORW 直接把 flag 读出来打印，绕过 execve 限制。\n- 这是 seccomp 题的标准应对：禁了'拿 shell'，没禁'读 flag'，就把目标从 getshell 换成 readflag。\n\n方式 A vs B 选型：\n- 优先 A（ROP 调 open/read/write）：纯 ROP、不依赖可执行页、不写 shellcode，NX 全开也能用，调试简单。\n- 选 B 的情况：程序里凑不齐 pop rdi/rsi/rdx + mov rdi,rax 这些 gadget（且 ret2csu 也不行），但能控制某页权限 → 退而求其次用 mprotect 开 rwx + shellcode。\n- 共同前提：都需要先泄露 libc 定位 open/read/write（无附件要先锁定版本），都需要 Canary 泄露（溢出要用）。\n\n关键要点：看到 seccomp 禁 execve，立刻把'终点'从 system('/bin/sh') 换成 open('/flag') → read → write(1)；其余泄露步骤不变。这是 seccomp 题与普通 ret2libc 题的唯一本质区别——前面的泄露、绕过 Canary、两阶段交互都一样，只有最后一跳的 payload 不同。",
+      "explanation": "这是一道'最后一步被 seccomp 改写'的综合决策题，把最近一周的泄露（12-02 Canary、12-03 main 返回地址）、无附件锁版本（12-01）、Canary 还原、ROP 传参（12-02 ret2csu）、ret2mprotect（12-05）、ORW 原理（12-03）串起来，重点考察 seccomp 禁 execve 时'终点从 getshell 变成 readflag'这个思维转换。最近 7 天的综合题（12-05 全约束 ret2libc、12-04 Full RELRO 纯格式化 → FSOP、12-07 无输出无附件 → ret2dlresolve）都默认最后是 getshell；本题加入 seccomp 约束，逼你把最后一步换成 ORW。训练的核心能力是'扫一眼 seccomp 规则，立刻判断终点该是 system 还是 open/read/write'——这是 seccomp 题前几秒的关键判断。两种最终方式（ROP 直调三函数 vs mprotect+ORW shellcode）的对比，也帮你建立'gadget 够就纯 ROP、不够才开 rwx 写 shellcode'的选型直觉。"
+    }
+  ]
+}
