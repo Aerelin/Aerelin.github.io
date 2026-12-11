@@ -1,0 +1,171 @@
+{
+  "date": "2026-12-11",
+  "title": "Pwn 每日一练 · Day 024",
+  "topics": [
+    "pwntools",
+    "保护机制",
+    "GDB调试",
+    "IDA逆向",
+    "libc地址泄露",
+    "ret2libc",
+    "格式化字符串",
+    "堆利用",
+    "shellcode",
+    "ROP链构造",
+    "IO_FILE"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "用 pwntools 写 exp 的第一步通常是设置全局上下文 ______（如 context.arch = '______' 指定 64 位架构、context.os = 'linux'、context.______ = 'debug' 打印详细收发日志便于调试、context.______ 指定拉起 GDB 的终端）。设置好架构后，把汇编源码直接汇编成字节串用 ______('mov rax, 59')；生成现成的系统调用 shellcode（如 execve('/bin/sh',0,0)）用 ______.amd64.linux.sh()；启动本地进程用 ______('./pwn')，连接远程用 ______('host', port)，两者返回的 tube 对象统一用 sendline/recvline/recvuntil/interactive 收发。（依次填函数/属性名）",
+      "answer": [
+        "context;amd64;log_level;terminal;asm;shellcraft;process;remote",
+        "context，amd64，log_level，terminal，asm，shellcraft，process，remote"
+      ],
+      "explanation": "context 是 pwntools 的全局配置中枢，所有打包宽度（p64/p32）、汇编字节序、日志都依赖它；忘了设 context.arch 可能默认 i386 导致 64 位地址被截断成 4 字节、payload 看起来长度对但执行崩。asm() 把汇编源码编译成字节串（底层调用系统汇编器），shellcraft 是内置的 shellcode 模板库，省去手写机器码；process('./pwn') 启动本地进程、remote('host', port) 连接远程，两者返回的 tube 对象接口完全一致，本地调试和远程利用切换时只需改这一行。log_level='debug' 会打印每次 send/recv 的原始字节，定位'发没发对、收没收到'极有帮助；context.terminal 不设则 gdb.debug（12-09 考过）可能弹不出 GDB 窗口。这是写 exp 的起手三板斧，与 12-10 的 ELF 取地址、12-09 的 p64/u64 收发配合——context 定全局、ELF 取地址、tube 收发，三层各管一段。最近 7 天 pwntools 考了 cyclic/flat（12-07）、ROP 模块（12-06）、p64/u64（12-09）、ELF 属性（12-10）、gdb.debug（12-09），但'context 全局配置 + asm/shellcraft + process/remote 入口'这条起手线还没系统考过，本题补上。"
+    },
+    {
+      "id": "q2",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "保护机制",
+      "question": "关于 NX（No-eXecute，Windows 称 DEP）保护，下列说法正确的是？",
+      "options": [
+        "NX 把栈、堆等数据所在页标记为不可执行（页表项的 NX/XD 位置 1），即使攻击者把 shellcode 写到栈/堆上并控制 RIP 跳过去，CPU 也会因页不可执行触发 #PF 段错误；它封死的是'在数据页执行代码'（ret2shellcode/ret2reg 栈 shellcode 路线），但不封死 ROP（ROP 执行的是已加载程序/libc 的代码，所在页本身可执行）和 ret2libc",
+        "NX 开启后所有内存页都不可执行，程序的 .text 代码段也无法运行",
+        "NX 只能防止栈溢出，对堆溢出无效",
+        "checksec 显示 NX enabled 就意味着攻击者完全无法执行任何自己注入的代码，包括用 ROP 拼接的代码"
+      ],
+      "answer": 0,
+      "explanation": "NX/DEP 的本质是'数据页不可执行'——CPU 页表项里有个 NX 位（Intel 叫 XD），操作系统给栈/堆/数据段所在页置位后，CPU 取指时若命中该页直接抛异常。它精准封死的是 shellcode 路线（把机器码写到数据页再跳过去执行）：ret2shellcode（直接跳栈地址，12-10 考过）、ret2reg（跳寄存器指向的栈/堆 shellcode，12-09 考过）在 NX 开时都会崩。但 NX 不影响 ROP/ret2libc——因为 ROP 执行的 gadget 都来自程序 .text 或 libc .text，这些代码段本身是可执行页（r-xp），NX 不管。所以 NX 开时的标准路线是泄露 libc 走 ret2libc/ROP，或先 ret2mprotect 把某页改 rwx 再跳 shellcode（12-05 考过）。B 错：.text 段是 r-xp 可执行，程序正常运行；C 错：NX 对栈溢出和堆溢出的'执行数据页代码'都拦，不是只防栈；D 错：ROP 拼接的是已有代码，仍可执行。checksec 显示 NX enabled 是现在绝大多数程序的默认状态，看到它先排除 shellcode 路线、规划泄露 libc——这是扫一眼 checksec 后的第一反应。最近 7 天保护机制考了 RELRO 等级（12-10）、FORTIFY（12-08）、Canary 绕过（12-06）、ASLR/PIE（12-07），NX 只在各题中作为前提被提及，没有一道专门讲它的原理与影响面，本题补上。"
+    },
+    {
+      "id": "q3",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "调试多阶段 exploit 时，需要在多个关键位置下断、逐段验证，还常要临时禁用/启用断点。关于 GDB 断点管理，下列说法错误的是？",
+      "options": [
+        "用 break *0x401234（或 b *地址）在绝对地址下断，b vuln 在函数入口下断；查看所有断点用 info breakpoints（或 i b），每条断点有编号；删除第 N 号断点用 delete N，临时禁用（不删除）用 disable N，重新启用用 enable N",
+        "tbreak（tb）设置临时断点，命中一次后自动删除，适合只需要停一次的验证点",
+        "条件断点用 break *地址 if 条件（如 b *0x401200 if $rax == 0），只在条件满足时停下；配合 watch 可在某内存值变化时停下",
+        "删除断点只能用 delete 全删，不能按编号删除单个；程序运行中不能新增断点，必须先停在断点处"
+      ],
+      "answer": 3,
+      "explanation": "D 错：delete N 可按编号删单个断点（delete 不加参数才是全删且需确认），且程序运行中（停在断点/暂停状态时）完全可以新增断点——这正是多阶段调试的常态：跑一段停下、加新断点、继续。A 正确：断点编号管理是 GDB 基本操作，i b 列出所有断点及其命中次数/状态，disable N 临时停用比 delete 更方便（之后还能 enable 恢复，不用重下）。B 正确：tbreak 命中即删，验证一次性的点（如'就想停在第二次循环看一眼寄存器'）很方便，避免事后忘删导致反复停下。C 正确：条件断点避免无关命中刷屏（如某函数被调几百次，只关心 rax==0 那次）；watch 是观察点（写断点），watch *(long*)0xaddr 在该地址值变化时停下，配合 reverse-continue 回溯是谁改的（12-06 考过反向调试）。多阶段 exploit 的标准调试法：在阶段 1 泄露点、阶段 2 入口、最终 getshell 点各下断，逐段确认寄存器/内存符合预期再拼接整链——这比一次性发整链崩了再盲查高效得多（12-09 的 set/call 是'改与调'，本题是'停与看'的断点管理，两者配合构成完整调试流）。最近 7 天 GDB 考了 reverse（12-06）、vmmap（12-07）、attach/gdbserver（12-08）、set/call（12-09）、heap/bins/tcache（12-10）、core dump（12-07），但'断点管理 + 多阶段分段验证'这条高频操作还没系统考过，本题补上。"
+    },
+    {
+      "id": "q4",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "静态分析栈溢出点时，想不运行程序就快速估算'从输入缓冲区到返回地址要填多少字节 padding'，应看反汇编里的哪些信息？下列说法正确的是？",
+      "options": [
+        "看被调函数的栈帧：prologue 中 sub rsp, 0xXX 给出局部变量区总大小，再看缓冲区变量在 [rbp-0xYY] 的位置——从缓冲区起始到 saved rbp 的距离是 0xYY；若开 Canary 还要注意 Canary 在 [rbp-0x8]。最终用 cyclic 动态实测可精确修正，静态值与动态值不一致说明栈帧读错或溢出点判断有误",
+        "只需看 main 函数的第一行指令就能确定所有函数的偏移",
+        "IDA 伪代码里显示的数组大小就是 padding 长度，不需要看汇编",
+        "静态估算没有意义，必须靠 cyclic 动态爆破才能知道偏移"
+      ],
+      "answer": 0,
+      "explanation": "静态估算偏移的核心是读函数栈帧布局：函数 prologue `push rbp; mov rbp, rsp; sub rsp, 0xXX` 中，`sub rsp, 0xXX` 分配的 0xXX 字节是局部变量区；输入缓冲区在其中某个位置，IDA 反汇编会显示为 `[rbp-0xYY]`（YY 是缓冲区相对 rbp 的偏移）。从缓冲区起始到 saved rbp（在 [rbp] 处）的距离就是 0xYY——这是到返回地址前的 padding（再加 8 字节到返回地址槽）。若开了 Canary，Canary 位于 [rbp-0x8]，溢出必须越过它：开启时需泄露填回正确 Canary（12-02/12-06 考过），padding 仍是从缓冲区到返回地址的总距离，中间精确位置填 Canary。精确值用 cyclic 动态实测修正（12-07 考过 cyclic）：静态估算给初值，cyclic 给精确值，两者不一致说明栈帧读错或溢出点判断有误（例如缓冲区不是从 [rbp-YY] 起始、或 read 的目标不是该缓冲区、或还有对齐填充）。B 错：每个被溢出的函数栈帧独立，要看具体那个函数的 prologue；C 错：伪代码数组大小是声明大小，溢出看的是'缓冲区起始到返回地址的实际字节距离'，必须结合汇编栈帧；D 错：静态估算能快速缩小范围、验证对程序的理解，cyclic 是精修，两者配合，不是非此即彼。本题补的是'拿到溢出点先静态估偏移'的基本功，与 12-07 的 cyclic（动态精修）互补：静态先估、动态再校。"
+    },
+    {
+      "id": "q5",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "libc地址泄露",
+      "question": "泄露到一个地址后，常需要快速判断它属于哪类区域（libc / 程序 .text / 堆 / 栈），才能决定减什么偏移、是否还需进一步泄露。64 位 Linux 下，关于地址最高字节的典型特征，下列说法正确的是？",
+      "options": [
+        "libc 等共享库映射在 0x7f 开头的区域，泄露到的函数地址最高字节恒为 0x7f；PIE 程序/堆通常在 0x55/0x56 开头（低地址 mmap 区）；栈通常在 0x7ff 开头（比 libc 更高）。可据此快速分类：0x7f → libc 地址（减符号偏移得基址）；0x55/0x56 → 程序或堆地址；0x7ff → 栈地址",
+        "所有泄露地址的最高字节都是 0x7f，无法区分",
+        "堆地址最高字节是 0x7f，libc 地址是 0x55",
+        "栈地址和 libc 地址最高字节相同，无法区分"
+      ],
+      "answer": 0,
+      "explanation": "64 位 Linux 用户态地址空间布局有典型规律（受 ASLR 影响具体值随机，但区域的'最高字节区间'相对固定）：共享库（libc.so.6 等）通常映射在 0x00007f... 区域，所以 libc 函数地址最高字节是 0x7f——这是判断'泄露到的是不是 libc 地址'的最快速标志（12-09 考过'不是 0x7f 说明 GOT 没绑定或解析错'）。PIE 可执行文件的 .text/.bss 和堆，常映射在较低的 0x000055/0x56... 区域（堆典型 0x55/0x56 开头）；栈在最高的用户态区域 0x00007ff...。分类意义：① 拿到 0x7f 开头的地址 → 是 libc 地址，减对应符号偏移得 libc_base，这是最常见的泄露目标；② 拿到 0x55/0x56 → 是程序或堆地址：若是程序内地址（如泄露到 main 自身）减偏移得程序基址（PIE bypass，12-03 考过），若是堆地址则用于过 safe-linking 算重混淆（12-06 考过）；③ 拿到 0x7ff → 是栈地址，用于栈迁移或定位栈上 Canary/返回地址（12-08 考过 __environ 泄露栈地址）。注意这是典型值不是绝对：某些布局下堆/程序也可能落在 0x7f 附近，最终以 vmmap（12-07 考过）确认为准，但最高字节快速判类在收到泄露的第一时间非常实用——不用查任何东西就能判断手上地址的性质，决定下一步减什么偏移。最近 7 天泄露题都聚焦'怎么拿到地址'（GOT 12-09、栈 12-08、stdout 12-10、堆 12-06），但没有一道讲'拿到地址后怎么快速判类'，本题补上这个收到泄露后的第一步判断。"
+    },
+    {
+      "id": "q6",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "ret2libc",
+      "question": "ret2libc 通常分两阶段：阶段 1 泄露 libc 基址，阶段 2 调 system getshell。阶段 1 的 ROP 链末尾必须把控制流'送回'程序某个位置，才能再次接收阶段 2 的 payload。关于这个返回点的选择，下列说法错误的是？",
+      "options": [
+        "阶段 1 链末尾应返回 main 或 vuln 等会再次读取输入的函数（让程序重新进入能接收输入的状态）；返回地址用 elf.symbols['main'] 或 'vuln'。若程序有明显的'菜单循环'主函数，返回到它最稳妥——能再次走一遍输入流程",
+        "若返回点选错（如返回到一个不会再读输入的函数、或返回到程序已走完的后续代码），阶段 1 泄露完程序就退出或卡住，阶段 2 payload 根本发不进去，利用失败",
+        "阶段 1 泄露后可以直接在同一链里接着写阶段 2，不需要返回重发——因为泄露是运行时才知道的，阶段 2 的 system 地址在写阶段 1 链时还不知道，所以必须分两次交互、先收泄露再算地址",
+        "无论什么程序，阶段 1 都应该固定返回 _start，不需要看程序逻辑"
+      ],
+      "answer": 3,
+      "explanation": "D 错：返回点必须选'会再次接收输入'的位置，不能随便固定成 _start——_start 会重新执行程序初始化（可能重置状态、重新生成 Canary，且不一定走到你的溢出点），多数情况下不是合适的返回点。A 正确：选 main/vuln/菜单循环函数，因为它们会重新 read 输入，阶段 2 才能发进去；PIE 关时地址固定直接用 elf.symbols 取（12-10 考过），PIE 开时需先泄露程序基址再算。B 正确：这是初学者常见错误——阶段 1 链末尾随便写个返回地址，泄露打印出来了但程序随即 exit 或卡死，阶段 2 发不进去；选返回点前要逆向确认该函数确实会再次读取输入（看它有没有调用 read/gets/scanf 等）。C 正确：这是'为什么必须两阶段'的根本原因——阶段 2 的 system 地址 = libc_base + 偏移，而 libc_base 要阶段 1 运行后才拿到，写阶段 1 链时根本不知道，所以必须先收泄露、本地算好、再发阶段 2；不可能在一条链里完成（除非用 ret2dlresolve 这种不依赖泄露的技术，12-07 考过原理）。补充：若程序没有可重入的读输入点（例如溢出后程序直接退出、没有循环），可考虑把阶段 2 链提前布置在可写内存（bss/堆），阶段 1 末尾用栈迁移 pivot 过去执行（12-06 考过栈迁移）——但那需要额外原语。核心判断：阶段 1 的返回点 = '下一次能接收我输入的地方'，逆向找它而不是猜。最近 7 天 ret2libc 题（12-07 无输出两路径、12-05 全约束链）默认你会选返回点，本题专门讲透这个决策。"
+    },
+    {
+      "id": "q7",
+      "type": "fill",
+      "difficulty": "medium",
+      "topic": "格式化字符串",
+      "question": "格式化字符串的'任意写'靠 %n 系列：%n 把'当前已输出字符数'写入对应参数指向的地址，写 ______ 字节（int 宽度）；%hn 写 ______ 字节（short）；%hhn 写 ______ 字节（char）。64 位篡改 8 字节地址（如 GOT 表项改 system）时，因目标地址最高字节是 0x00，把地址放在格式化串前部会被 printf 截断，标准做法是把目标地址放在格式化串的 ______（前/尾）部、格式控制串放前面；用 %hhn 逐字节写一个 8 字节地址通常需分 ______ 次写入。（依次填）",
+      "answer": [
+        "4;2;1;尾;8",
+        "4，2，1，尾，8",
+        "4;2;1;尾部;8"
+      ],
+      "explanation": "%n 系列是格式化字符串漏洞的'写'原语：%n 写 4 字节（32 位 int，把当前已输出字符数按 int 写入目标地址）、%hn 写 2 字节、%hhn 写 1 字节。写的值 = 执行到该 %n 时 printf 已经输出的字符总数，所以通过在 %n 前用 %Nc（输出 N 个字符）控制已输出数，就能精确控制写入值。64 位地址篡改的难点：目标地址（如 0x7f...）的最高字节是 0x00，而 printf 解析格式化串时遇 0x00 停止——若把地址放在控制串前部，地址里的 0x00 会截断后面的控制符，导致后面的 %N$hhn 不被解析。解决：把地址放在格式化串尾部，控制串 '%N$hhn' 放前面，printf 先解析完控制串再到尾部取地址参数（地址在尾部不影响前面控制串的解析）；排布时确保目标地址落在第 N 个参数对应的栈槽，与 %N$hhn 的 N 一致（12-07 考过 64 位 offset 从 6 附近起，必须实测）。写 8 字节地址通常分 8 次 %hhn（每次写 1 字节），因为 %hhn 最灵活、可精确控制单字节值，且避免一次写大数值导致输出过长/不稳定；也可用 %hn 分 4 次写 2 字节，次数更少但单步数值大。与 12-08 的 partial overwrite（只改低 2~3 字节省次数）配合：partial overwrite 是'不全写、只改低位'，本题是'全写时怎么排布地址避免 0x00 截断'——两者都是格式化写的实操细节，合起来才完整。注意：本题是纯格式化写原语的机制，与 12-09 的'用 %s 读 flag'（读原语）和 12-02 的改 GOT 链（应用层）互补，本题补中间层'写原语怎么用'。"
+    },
+    {
+      "id": "q8",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "现代 glibc（2.26+ 引入 tcache）中，要让一个被 free 的 chunk 落入 unsorted bin（从而其 fd/bk 被写成 main_arena 相关地址，用于泄露 libc），通常需要先把对应大小类的 tcache 填满。关于 tcache 的计数与'填满'机制，下列说法正确的是？",
+      "options": [
+        "每个线程有一个 tcache_perthread_struct，其中 counts 数组按 chunk 大小分类记录每类 tcache bin 中当前的 chunk 数量，每大小类最多容纳 7 个 chunk；连续 free 7 个同大小 chunk 把该类 tcache 填满后，第 8 个同大小 chunk free 时 tcache 已满，就会落入 unsorted bin（其 fd/bk 指向 main_arena，属 libc 地址，可泄露）",
+        "tcache 每大小类最多容纳 7 个，但填满后第 8 个 chunk 会直接被释放给操作系统，不会进入任何 bin",
+        "要泄露 libc 必须填满 tcache，因为 tcache 中 chunk 的 fd 也是 libc 地址",
+        "tcache 的 counts 数组位于 libc 的 .data 段，无法被攻击者读取或篡改"
+      ],
+      "answer": 0,
+      "explanation": "A 准确描述了 tcache 的计数机制与'填满进 unsorted bin'技巧。tcache（thread local caching）是 glibc 为加速小内存分配加的线程本地缓存：tcache_perthread_struct 在堆起始处（首个 chunk 之前），其 counts[] 数组按大小类记录每类 bin 的 chunk 数，每类上限 7 个（对应若干常用小尺寸，更大的走 fastbin/unsorted）。free 小 chunk 时优先进 tcache，直到该类 count 达到 7，第 8 个才进 unsorted bin（或 fastbin，取决于大小）。为什么要填满：tcache 中 free chunk 的 fd 被 safe-linking 混淆（2.32+）且不指向 main_arena，泄露不了 libc；而 unsorted bin 中 chunk 的 fd/bk 是 &main_arena 相关地址（属 libc），能泄露 libc 基址——所以泄露 libc 的标准操作是：先连续 free 7 个同大小 chunk 填满 tcache（用 tcache/bins 命令验证 count=7，12-10 考过），第 8 个 free 进 unsorted bin，再用 UAF 读读出其 fd/bk。B 错：满后进 unsorted bin，不是还给 OS；C 错：tcache 的 fd 是堆内指针（safe-linking 混淆后），不是 libc 地址，所以才需要进 unsorted bin；D 错：tcache_perthread_struct 在堆上，攻击者若能泄露堆基址、有任意读原语，可读它确认 count（甚至篡改 count 实现特殊效果）。补充：这是现代堆题泄露 libc 的必经一步，12-09/12-10 的完整链都依赖'先填满 tcache 再 free 进 unsorted bin'，但都没专门讲清 counts 数组与 7 个上限的机制，本题补上。与 12-08 的 fastbin size 校验、12-07 的 large bin 互补：那两题讲取出时的校验，本题讲进入时的计数分流。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "shellcode",
+      "question": "当 seccomp 禁止 execve（59）时，拿不到交互式 shell，需要改用 ORW（open-read-write）直接把 flag 读出来写到标准输出。请说明 ORW shellcode 的构造思路：需要哪几个系统调用、各自的 syscall 号（x86-64）、参数寄存器如何布置、flag 读出来后怎么输出？给出关键思路与示例 shellcode 框架。",
+      "answer": "ORW = open 打开 /flag → read 把 flag 读进缓冲区 → write 把缓冲区写到标准输出。三个 syscall 都没被 seccomp 禁（题目只禁 execve），所以可行。\n\nx86-64 syscall 号（放 rax）与参数（rdi/rsi/rdx）：\n- open：rax=2，rdi=文件名地址（如 \"/flag\"），rsi=flags（O_RDONLY=0），rdx=mode（打开时给 0）。返回 fd 在 rax。\n- read：rax=0，rdi=fd（open 的返回值），rsi=缓冲区地址，rdx=读取长度（如 0x100）。返回读到字节数在 rax。\n- write：rax=1，rdi=1（stdout），rsi=缓冲区地址，rdx=写出长度（用 read 返回值，或固定 0x100）。\n\n关键衔接问题：open 返回的 fd 在 rax，但 read 的第一个参数要在 rdi——需要一条 mov rdi, rax（或 push rax; pop rdi）把 fd 从 rax 搬到 rdi；read 返回的字节数在 rax，write 的 rdx 需要它，同理要把 rax 搬到 rdx（mov rdx, rax）。若 shellcode 空间紧张，也可固定 write 长度为一个足够大的值（如 0x100），省去搬 rdx。\n\nshellcode 框架（概念，用 pwntools shellcraft 或手写）：\n  ; 把 \"/flag\" 字符串布置到栈上，取 rsp 作为其地址\n  push 0x67616c662f    ; \"/flag\" 小端压栈（实际需注意长度与对齐，常用 push 字符串再 mov rdi,rsp）\n  mov rdi, rsp         ; rdi = \"/flag\" 地址\n  xor rsi, rsi         ; flags = O_RDONLY\n  xor rdx, rdx\n  mov rax, 2           ; open\n  syscall\n  mov rdi, rax         ; fd → rdi（衔接 open 与 read，关键一步）\n  mov rsi, rsp         ; 缓冲区用栈（或某已知可写地址）\n  mov rdx, 0x100\n  xor rax, rax         ; read（rax=0）\n  syscall\n  mov rdx, rax         ; 读到的长度 → rdx（可选，也可固定 0x100）\n  mov rdi, 1           ; stdout\n  mov rsi, rsp         ; 缓冲区\n  mov rax, 1           ; write\n  syscall\n  ; 输出后 exp 端 recvall() 接收 flag 即可，可 exit(0) 或自然结束\n\npwntools 可直接用 shellcraft.amd64.linux.cat('/flag') 生成 open-read-write 输出 /flag 的 shellcode（内部已处理好参数衔接），再 asm() 编译成字节串；或用 shellcraft.amd64.linux.open / read / write 自行组合。\n\n关键要点：\n- ORW 是 seccomp 禁 execve 时的标准终点（12-08 考过选型），与 ROP 调 open/read/write（12-08 方式 A）并列：NX 关可用 shellcode 版，NX 开必须用 ROP 版（不能执行 shellcode）。\n- 难点是 fd 的跨调用衔接（open→read 的 rax→rdi），shellcode 里加一条 mov 即可；ROP 版则需要 mov rdi,rax; ret gadget（12-08 提过）。\n- flag 文件名通常是 /flag，也可能是题目指定路径；输出直接写到 stdout，exp 端 recvall() 接收即可，不需要 io.interactive()。\n- 若有坏字符（12-07 考过坏字符与 xor 编码）需对 shellcode 编码，确保 open/read/write 过程中不被输入函数截断。",
+      "explanation": "12-08 考了 seccomp 禁 execve 时'终点从 getshell 换成 ORW'的选型决策，并对比了 ROP 直调三函数 vs mprotect+shellcode 两种方式，但没有展开 ORW shellcode 本身怎么写。本题补上 syscall 号、参数布置、fd 衔接这些实操细节，让你能在 NX 关的场景下直接写出可用的 ORW shellcode。核心是记住三个 syscall 号（open=2, read=0, write=1）和参数寄存器（rdi/rsi/rdx），以及 open 返回值 fd 必须从 rax 搬到 rdi 才能给 read 用——这个衔接点是初学者写 ORW 最容易漏的。本题也呼应 12-07 的坏字符编码：写出 ORW shellcode 后若程序输入函数有坏字符限制，还要走 12-07 的 xor 编码路线。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "ROP链构造",
+      "question": "64 位构造 ROP 链调 system 或 one_gadget 时，常遇到'地址都对、参数也对，但一进 system 就崩在 movaps 指令'的情况，这几乎都是 16 字节栈对齐没满足。请系统说明：为什么需要对齐（movaps 是什么、为什么 system 会用它）、system 入口要求 rsp%16 等于多少、如何判断当前链的对齐状态、如何插入 ret gadget 翻转对齐、如何用 GDB 验证。给出关键思路。",
+      "answer": "这是 64 位 ROP 最常见的'玄学崩溃'根源，理解了就不再玄学。\n\n为什么需要对齐：x86-64 System V ABI 规定，函数调用前（call 指令执行前）栈指针 rsp 必须 16 字节对齐。原因是 SSE 指令（如 movaps，把 16 字节数据在内存与 XMM 寄存器间搬移）要求内存操作数 16 字节对齐，否则触发 #GP（通用保护异常，表现为 SIGSEGV）。libc 的 system/execve 等函数内部会用 movaps 操作栈上的 XMM 寄存器保存区——若调用 system 时 rsp 没对齐，movaps 一执行就崩。\n\nsystem 入口的对齐要求：call system 之前（即 ret 跳到 system 之前的那一刻）rsp%16 应等于 8。为什么是 8 不是 0：call 指令会先 push 返回地址（8 字节）再跳，call 执行后 rsp 减 8；要让 system 函数体内部第一条指令时 rsp%16==0（满足 ABI），则 call 前（ret 跳前）rsp%16 必须 == 8。\n\n如何判断当前链的对齐：从溢出点开始数。设原始溢出后，ret 执行前 rsp 指向返回地址槽（即第一个被弹出的 gadget 地址）。每执行一个 ret 弹出 8 字节、rsp 加 8；每执行一个 pop xxx; ret 弹出 16 字节（pop 弹 8 + ret 弹 8）、rsp 加 16……逐个累加，算到'即将 ret 跳到 system'那一刻 rsp 相对起始的总变化量 mod 16。起始 rsp%16 的值由溢出前程序状态决定，通常需要实测。\n\n如何插入 ret gadget 翻转对齐：ret（单字节 0xc3，或程序里的 ret 指令）执行时只弹 8 字节、rsp 加 8，不做别的——它的作用就是把 rsp%16 的奇偶翻转一次。如果算出来跳 system 前 rsp%16==0（错误），就在 system 地址前插一个 ret gadget：... + p64(ret_gadget) + p64(system) + ...，这样多弹 8 字节把对齐翻成 8（正确）。ret gadget 地址可用 ROPgadget --binary ./pwn 找 ': ret$'，或 pwntools ROP 模块自动处理（但它有时处理不准，需手动核）。\n\n如何用 GDB 验证：在 system（或 one_gadget）入口下断 b system，运行到断点后 p/x $rsp，再算 $rsp % 16。若是 0 说明没对齐（会崩在后续 movaps），在链里加 ret gadget 翻转；若是 8 则对齐正确。也可直接看崩溃位置：x/i $rip 若显示 movaps 且操作数是栈地址，基本就是对齐问题。\n\n关键要点：\n- 对齐错误的典型现象：'泄露正常、地址全对、一跳 system/one_gadget 就崩'，崩在 movaps——第一反应查对齐，不要怀疑地址算错。\n- 不只 system，one_gadget、调用带 SSE 的 libc 函数都可能触发对齐要求；one_gadget 还要同时满足它自己的寄存器/栈约束（12-06 考过），对齐与约束是 getshell 前必须同时满足的两个条件。\n- 32 位没有这个对齐要求（栈 4 字节对齐即可），这是 64 位特有的坑。\n- 每次链变化（加/减一个 gadget）都要重算对齐，因为 rsp%16 变了；稳妥做法是 GDB 下断验，不要凭计算盲发。\n- 不同函数的溢出点对齐起始状态可能不同（取决于溢出前栈布局），不能照搬别题的对齐判断。",
+      "explanation": "64 位栈对齐是 ret2libc/ROP 的高频拦路虎，最近 7 天在 12-03、12-06、12-10 多次被提及但都没系统展开。本题专门把它讲透：为什么对齐（movaps + ABI 规定）、对齐到多少（rsp%16==8 on call）、怎么算（逐 gadget 累加 rsp 变化）、怎么修（插 ret gadget 翻转奇偶）、怎么验（GDB 下断 p $rsp%16）。训练的核心能力是'看到 movaps 崩溃立刻想到对齐，而不是盲目怀疑地址算错'——这能省掉大量调试时间。对齐与 one_gadget 约束（12-06）是 64 位 getshell 前必须同时满足的两个条件，缺一不可。本题也是 12-06（one_gadget 约束布置）和 12-10（ret2shellcode 对齐）的延伸：那两题提到要对齐，本题讲清对齐本身的原理与排错。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "堆利用",
+      "question": "现代 glibc（2.34+，已移除 __malloc_hook/__free_hook；若同时 Full RELRO 封死 GOT 篡改）下，通过堆漏洞拿到任意分配/任意写原语后，无法再走'写 hook → 触发 getshell'的老路。请系统盘点此时所有可行的 getshell 终点，说明每个终点的原理、所需前置条件、触发方式，并给出选型思路。",
+      "answer": "2.34+ 移除了 __malloc_hook/__free_hook（这两个是以前'写一个全局函数指针、下次 malloc/free 就调它'的快捷终点），Full RELRO 又封死了改 GOT（12-10 考过），所以任意写原语必须投向其他'程序在某时机发生的间接调用点'。可行终点如下：\n\n终点 1：FSOP（File Stream Oriented Programming）——伪造/篡改 _IO_FILE 衔接 abort 流程\n- 原理：libc 的 _IO_FILE 链表（头 _IO_list_all）串着所有 FILE*；当程序触发 abort（或 exit 时 _IO_cleanup），libc 遍历链表，对每个 FILE 调用其 vtable 中的 __overflow 等函数。若攻击者伪造一个 _IO_FILE_plus（含 vtable 指针）挂进链表，或覆盖现有 FILE（如 stdout），并把 vtable 指向合法偏移，就能在 abort 时让 libc 调用攻击者指定的函数。\n- 前置：任意写（伪造/覆盖 _IO_FILE）+ 已知 libc 基址（定位 _IO_list_all、合法 vtable、stdout 地址）+ 能触发一次 abort。\n- 触发 abort：malloc 超大块失败、double free 触发检测、写非法地址、或程序自然 exit。\n- 变体：House of Apple 系列（改 vtable 校验范围内偏移，下题展开 HOA2）、House of Orange（改 _IO_list_all + 触发 abort）。\n- 优点：不依赖程序特定的函数指针，是 libc 内部通用的间接调用点；缺点：构造复杂（vtable 校验、flags 条件），依赖 libc 版本细节。\n\n终点 2：劫持程序自身的函数指针/虚表\n- 原理：若程序用了函数指针表（如菜单回调、对象虚表、管理结构体中的函数指针），攻击者用任意写篡改这些指针为 system/one_gadget，程序下次正常调用该指针时就执行恶意代码。\n- 前置：程序存在可被任意写命中的函数指针/虚表（需逆向找到）+ 已知目标函数地址（泄露 libc）。\n- 触发：程序自然走到调用该指针的代码路径。\n- 优点：触发自然、不需要故意制造 abort；缺点：依赖题目特定结构，通用性差，不是每题都有可写的函数指针。\n\n终点 3：篡改 stdout 借程序正常输出/退出触发\n- 原理：与终点 1 相关但更轻量——不一定伪造完整 FILE，只需篡改已有 stdout 的 vtable 指针或关键字段，让程序下次正常输出（puts/printf 刷新 stdout）或正常 exit 时走到攻击者控制的函数。12-10 考过用篡改 stdout 做泄露，这里是用它做 getshell。\n- 前置：已知 stdout 地址 + 任意写 + 程序会正常输出/退出（很多菜单程序天然满足）。\n- 优点：触发条件容易满足（菜单打印本身就是正常输出）；缺点：字段布置仍需满足 vtable 校验。\n\n终点 4：堆原语辅助其他路线（若题目还有栈溢出）\n- 若堆原语之外还有栈溢出，可把堆获得的泄露（libc 基址）用于栈上走 ret2libc/ret2dlresolve，不依赖堆终点。但这属于'堆当泄露源、终点在栈'，不是堆原语自身的终点。\n\n选型思路：\n- 先看程序有没有可写的函数指针/虚表（终点 2）：有就优先，触发自然、最稳。\n- 没有就走 FSOP（终点 1/3）：这是 2.34+ + Full RELRO 下的通用解，几乎是唯一不依赖题目特定结构的终点。House of Apple 2（下题考）是目前主流版本下最常用的 FSOP 变体。\n- 有栈溢出则考虑把堆当泄露源、终点走 ret2libc（终点 4），比纯堆 FSOP 简单。\n\n为什么 2.34+ 让终点变难：移除 hook 后，没有'写一个全局指针就坐等触发'的简单点了，必须找到 libc 内部某个仍存在的间接调用时机——abort 时遍历 _IO_list_all 调 vtable 正是这样的时机，所以 FSOP 成了现代堆题的标配终点。safe-linking（2.32+）则让拿到任意写之前必须先泄露堆地址，进一步抬高门槛。\n\n关键要点：拿到任意写后先问'程序哪里会发生间接调用'——程序自身函数指针（优先）或 libc 的 _IO_FILE 链（兜底 FSOP）。理解了'任意写必须投向一个间接调用点'，就不会在 2.34+ 题里只会盯着不存在的 hook 发呆。",
+      "explanation": "12-09 的现代堆完整链（Full RELRO + glibc 2.35）终点落在 FSOP，但没有横向盘点'还有哪些终点、怎么选'；12-04 讲了 FSOP 原理但在移除 hook 前的语境。本题专门解决 2.34+ 移除 hook 后的终点选型问题：把 FSOP（House of Apple 变体）、劫持程序函数指针、篡改 stdout、以及'堆辅助栈溢出走 ret2libc'四条路横向对比，训练'拿到任意写后先盘点可用间接调用点'的决策能力。这是现代堆题方法论的核心一环——堆题的难度往往不在前面的 tcache poisoning（套路固定），而在最后'把任意写投向哪里 getshell'。本题为下一题（HOA2 具体落地）做铺垫：本题回答'终点选什么'，下一题回答'选了 FSOP 后 HOA2 具体怎么构造'。"
+    },
+    {
+      "id": "q12",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "IO_FILE",
+      "question": "House of Apple 2（HOA2）是 glibc 2.34+ 下常用的 FSOP 变体，通过篡改 _IO_wfile_jumps 附近的 vtable 绕过 vtable 合法性校验。请说明 HOA2 的原理：为什么需要用 _IO_wfile_jumps + 固定偏移作为伪造 vtable 基址？vtable 校验检查的是什么、怎么绕过？为什么用 \"echo <命令>\" 作为命令前缀能自动满足 _IO_wfile_overflow 的 flags 条件？命令长度有什么限制、为什么？给出关键思路。",
+      "answer": "HOA2 解决的是 FSOP 在现代 glibc 下面临的两个难题：① vtable 合法性校验（不能随便指向任意地址）；② _IO_wfile_overflow 执行命令需要满足一堆 flags 条件。\n\nvtable 校验与 _IO_wfile_jumps 偏移的巧妙：\n- glibc 2.24+ 对 _IO_FILE 的 vtable 指针加了校验：vtable 必须落在合法的 vtable 区域内（在 _IO_file_jumps 附近一个范围内），指向任意位置会被检测到、abort。\n- HOA2 的关键观察：_IO_wfile_jumps 是宽字符文件流的 vtable，它在内存中位于 _IO_file_jumps 之后。把伪造 vtable 的基址设为 _IO_wfile_jumps + 0xa0（这个偏移在常见 libc 版本上固定），则伪造 vtable 的 vtable[+0x18] 槽恰好落在 _IO_wfile_overflow 的地址上——而 _IO_wfile_overflow 是 vtable 校验允许的合法区域内的真实函数。于是伪造 vtable 既能通过校验（因为落在合法范围），又能让触发时调用的 __overflow 槽指向 _IO_wfile_overflow，执行我们想要的逻辑。\n- 本质：利用'合法 vtable 区域内某个偏移处恰好是 _IO_wfile_overflow'这个布局事实，既过校验又拿到目标函数。\n\n为什么 _IO_wfile_overflow 能执行命令：\n- _IO_wfile_overflow 内部会调用 _IO_str_overflow 之类的逻辑，在特定 flags 下会执行 system(command)——它把 FILE 的某个字段当作命令字符串传给 system。所以只要布置好 flags 和命令字符串，触发 _IO_wfile_overflow 就能 getshell。\n\n为什么用 \"echo <命令>\" 前缀：\n- _IO_wfile_overflow 对 FILE 的 flags 字段有要求（需要某些位置位，如 _IO_CURRENTLY_PUTTING 等），否则走不到执行 system 的分支，会提前返回或崩溃。\n- 用 \"echo <你的命令>\" 作为命令字符串（即让 system 执行 \"echo; cat /flag\" 之类），可以在不精确布置所有 flags 的情况下，让 _IO_wfile_overflow 的内部逻辑自然满足所需条件——因为 \"echo\" 这个特定前缀会触发宽字符流的某条代码路径，自动满足 flags 检查。这是 HOA2 实战中总结出的'免布置 flags'技巧，省去逐字段调试的麻烦。\n\n命令长度限制：\n- 命令长度需 ≤ 13 字节（含 \"echo\" 前缀和分隔符）。原因是 _IO_wfile_overflow 内部用于存放命令的缓冲区或处理逻辑对长度有限制（与宽字符流的内部缓冲区大小、对齐有关），超过会被截断或导致处理异常。\n- 实战影响：cat /flag 本身 8 字节，加 \"echo \" 前缀（5 字节）刚好在 13 字节以内（如 \"echo;cat /flag\" 共 13 字节），能成功；若 flag 路径更长或命令更复杂（如需要反弹 shell），可能超限，要想办法缩短（用短路径、环境变量、或分两步执行）。\n\n完整 HOA2 利用步骤（衔接前面任意写）：\n1. 泄露 libc 基址 → 定位 _IO_wfile_jumps、_IO_2_1_stdout_（或 _IO_list_all）、system 的偏移。\n2. 用任意写（tcache poisoning 分配到目标地址，或直接覆盖）伪造/篡改一个 _IO_FILE_plus：vtable 指针 = _IO_wfile_jumps + 0xa0（safe-linking 下需重混淆）；布置命令字符串 \"echo; cat /flag\"（≤13 字节）在 FILE 对应字段；flags 用 echo 前缀自然满足。\n3. 触发 abort（如 double free / 申请超大块失败）→ _IO_cleanup 遍历 _IO_list_all → 调伪造 vtable 的 __overflow（=_IO_wfile_overflow）→ 执行 \"echo; cat /flag\" → 输出 flag / getshell。\n\n关键要点：\n- HOA2 的核心是用 _IO_wfile_jumps+0xa0 同时满足'vtable 校验合法'和'__overflow 槽指向 _IO_wfile_overflow'两个目标。\n- \"echo\" 前缀是免调试 flags 的实战技巧，命令 ≤13 字节是硬约束。\n- 2.34+ 后 hook 移除，HOA2 这类 FSOP 变体是现代堆题的主流终点（上题选型的终点 1）。\n- 具体偏移（0xa0）和 flags 细节依赖 libc 版本，需用同版本本地调试验证；不同小版本可能略有差异，以本地为准。",
+      "explanation": "用户记忆中提到 HOA2 的 echo 技巧与命令长度限制，11-28 的试卷讲解中引用过（已超出 7 天窗口），但当时侧重技巧结论。本题从原理层面系统展开：为什么 _IO_wfile_jumps+0xa0 能同时过 vtable 校验并命中 _IO_wfile_overflow、vtable 校验到底查什么、为什么 echo 前缀能满足 flags、13 字节限制的来源。这是把'背结论'变成'懂原理'——理解了 vtable 校验的范围限制，就理解了为什么必须借合法 vtable 区域内的偏移，而不能直接把 vtable 指向自己写的伪造表；理解了 echo 前缀的作用，就能在命令超限时想替代方案（换短命令、分两步执行）。HOA2 是 2.34+ 现代堆题的标配终点，与上一题（终点选型）衔接：上题说'终点选 FSOP'，本题说'FSOP 具体怎么落地'——两题合起来覆盖现代堆题从拿到任意写到 getshell 的完整决策与构造。"
+    }
+  ]
+}
