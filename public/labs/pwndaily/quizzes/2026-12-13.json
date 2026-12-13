@@ -1,0 +1,158 @@
+{
+  "date": "2026-12-13",
+  "title": "Pwn 每日一练 · Day 025",
+  "topics": [
+    "pwntools",
+    "GDB调试",
+    "IDA逆向",
+    "堆利用",
+    "格式化字符串",
+    "ROP链构造",
+    "内核利用基础",
+    "栈溢出"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "pwntools 接收程序输出时要按场景选接收函数：只想收一行（读到换行符为止）用 ______；想收到某个指定分隔符（如 b'$ ' 或 b'Choice:'）为止用 ______（它会一直读到匹配串，可带 timeout 参数防止对方不输出时卡死）；想一次性收完直到对方关闭连接（EOF）用 ______；想精确收 N 个字节用 ______。泄露 libc 地址时，若输出函数是 puts（遇 0x00 截断、地址末尾无换行），常用 recvuntil 定界后取字节，再用 ______ 把 8 字节解析回整数（不足 8 字节先 ljust 补零）。（依次填函数名）",
+      "answer": [
+        "recvline;recvuntil;recvall;recv;u64",
+        "recvline，recvuntil，recvall，recv，u64"
+      ],
+      "explanation": "recv 系列是 pwntools 与程序交互的'收'端，选错会导致收不到数据或收到多余/不足字节。recvline() 收到第一个换行符 \\n 返回一行，适合程序按行输出的场景；recvuntil(delim) 收到指定分隔串才返回，是最常用的定界接收——比如程序打印 'choice:' 后等输入，用 recvuntil(b'choice:') 精准停在输入前，避免把菜单提示和后续数据混在一起；它带 timeout 参数（如 recvuntil(b'$ ', timeout=3)），超时返回已收到的内容，防止对方不输出时永久阻塞。recvall() 一直收到 EOF（对方关闭连接），适合程序一次性把所有结果输出完就退出的场景（如 ORW 把 flag 写出后退出，用 recvall() 一次收完）。recv(n) 精确收 n 字节，泄露地址时配合 u64 用：recv(8) 取恰好 8 字节再 u64，避免 puts 截断后长度不足。注意 recvline 默认 keepends=False 会去掉末尾换行，若需要保留换行用 recvline(keepends=True)。与 12-09 的 p64/u64（整数与字节串转换）配合：recv 负责'拿到字节'，u64 负责'解析成地址'。最近 7 天 pwntools 考了 context 起手配置（12-11）、ELF 取地址（12-10）、p64/u64（12-09）、gdb.debug（12-09）、cyclic/flat（12-07）、ROP 模块（12-06），但'接收函数怎么选'这条高频操作还没系统考过，本题补上——收发两端合起来才是完整的 tube 交互流。"
+    },
+    {
+      "id": "q2",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "GDB 查看内存内容用 x 命令，完整格式为 x/NFU：N 是显示数量、F 是显示格式、U 是每个单元的字节大小。常用组合：查看以 0 结尾的字符串用 ______；查看 20 个 8 字节十六进制（看栈/堆上的指针与数据）用 ______；从某地址开始反汇编 10 条指令用 ______；查看 8 个 4 字节十六进制用 ______。其中格式 F 可选 x（十六进制）、s（字符串）、i（指令）、d（十进制）等；单位 U 可选 b（1字节）、h（2字节）、w（4字节）、g（8字节）。注意：只有当寄存器里存储的是一个 ______ 时，才能用 x 读取该寄存器指向的内存；若寄存器存的是普通数值，x $rax 会因解引用非法地址触发段错误。（依次填）",
+      "answer": [
+        "x/s;x/20gx;x/10i;x/8wx;地址",
+        "x/s，x/20gx，x/10i，x/8wx，地址"
+      ],
+      "explanation": "x 命令是 GDB 里'看内存'的核心，格式串 x/NFU 的三个维度决定了输出形态：N=数量（看多少个单元）、F=格式（十六进制/字符串/指令/十进制等）、U=单元大小（b/h/w/g 对应 1/2/4/8 字节）。最常用的几个：x/s 把内存当字符串输出（遇 0x00 停止），确认某地址是不是 '/bin/sh' 或 flag 内容时用；x/20gx 输出 20 个 8 字节（g=8字节）的十六进制（x），是看栈布局、堆 chunk 头、GOT 表内容的默认组合——gdb 里敲 x/20gx $rsp 看栈顶、x/20gx 某堆地址看 chunk；x/10i 反汇编 10 条指令，想看某地址附近是什么代码、或确认跳转目标是不是 shellcode 第一条指令时用（注意从指令边界开始，否则可能反汇编乱）；x/8wx 输出 8 个 4 字节，32 位调试时常用。关键易错点：x 要求参数是地址，x $rax 只有当 rax 存的是合法地址时才不崩——若 rax 是个普通数值（如 read 的返回值长度），x 会把它当地址解引用，几乎必然段错误。所以看寄存器值用 p $rax（直接打印值），看寄存器指向的内存才用 x $rax。最近 7 天 GDB 考了断点管理（12-11）、heap/bins（12-10）、set/call（12-09）、attach/gdbserver（12-08）、vmmap/core（12-07）、reverse（12-06），但 x 命令的格式语法这一基础还没系统考过，本题补上——x 是调试时用得最频繁的命令之一，格式记错会浪费大量时间。"
+    },
+    {
+      "id": "q3",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "在 IDA 中分析函数调用关系时，交叉引用（xrefs）是判断'一个函数/符号被谁使用、它又引用了谁'的核心工具。关于交叉引用的双向区分与用法，下列说法正确的是？",
+      "options": [
+        "把光标放到某函数/符号/字符串上按 X 键（或 Ctrl+X）打开交叉引用窗口，列表区分两类：xrefs to（引用当前符号的位置，即'谁调用了我 / 谁引用了我'）和 xrefs from（当前符号引用的位置，即'我调用了谁 / 我引用了谁'）。若一个函数的 xrefs to 为空，说明没有任何位置调用它，它是孤立函数——这往往是 backdoor 的典型特征（出题人埋了后门却没接进主流程）",
+        "xrefs to 和 xrefs from 含义完全相同，都是'谁调用了我'",
+        "交叉引用只能追踪函数调用，不能追踪对字符串、全局变量的数据引用",
+        "按 X 键打开的是字符串窗口（Shift+F12），不是交叉引用窗口"
+      ],
+      "answer": 0,
+      "explanation": "xrefs 的双向区分是逆向分析的基础：xrefs to = '谁引用了我'（调用方/数据引用方列表），xrefs from = '我引用了谁'（当前函数调用了哪些函数、访问了哪些数据）。判断一个函数是不是 backdoor，看它的 xrefs to 是否为空——主流程里的函数必然被某处 call（xrefs to 非空），一个不被任何地方调用却存在于二进制中的函数，极可能是后门（出题人故意没接进调用链，或编译时遗漏了调用）。在 IDA 函数列表（Ctrl+F3）里也能看到每个函数的 xrefs 计数，xrefs 为 0 的就是孤立函数。除了函数调用，交叉引用也追踪数据引用：对一个字符串按 X，能看到哪些函数引用了它；对一个全局变量按 X，能看到哪里读写它——这在定位'谁改了这个函数指针'时非常有用。与 12-07 的'快速定位 backdoor'互补：那题讲的是'先 Shift+F12 找敏感字符串再 X 过去'的起手路径，本题讲清楚 xrefs to/from 的双向语义和'孤立函数'判定原理——理解了双向区分，才能在分析时自如地'往上找调用者、往下找被调者'，而不是只会顺着一个方向翻。"
+    },
+    {
+      "id": "q4",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "堆利用",
+      "question": "free 一个 chunk 时，它最终进入哪个 bin 不是随机的，而是按一套固定的优先级决策。关于 free 的去向决策，下列说法正确的是？",
+      "options": [
+        "决策顺序大致为：先看对应大小类的 tcache 满未满——未满则直接进 tcache；若 tcache 已满，再按大小分流：小 chunk（在 fastbin 范围内）进 fastbin，较大的进 unsorted bin。chunk 在进入 unsorted bin 之前，glibc 还会检查它物理相邻的前一个和后一个 chunk 是否空闲，若空闲则先执行向后/向前合并（consolidation），把相邻空闲块并进来再放入 unsorted bin。所以想让 chunk 进 unsorted bin 以泄露 main_arena（libc 地址），必须先把该大小类的 tcache 填满",
+        "free 的 chunk 永远直接进 unsorted bin，与 tcache 是否已满无关",
+        "free 时只要相邻 chunk 空闲就一定立刻合并，且合并后不会进入任何 bin",
+        "tcache 满了之后，再 free 的 chunk 会被直接归还给操作系统，不会进入堆的任何 bin"
+      ],
+      "answer": 0,
+      "explanation": "理解 free 的去向决策树，才能预判'free 之后 chunk 在哪、能拿来干什么'。优先级：① tcache 未满 → 进 tcache（tcache 是线程本地缓存，小 chunk free 时优先进，每大小类上限 7 个，12-11 考过 counts 机制）；② tcache 已满 → 按大小分流：fastbin 范围内的小 chunk 进 fastbin（注意 fastbin 取块时校验 size，12-08 考过），其余进 unsorted bin；③ 进 unsorted bin 前检查相邻块：若物理相邻的前/后 chunk 空闲（P 位为 0 等），glibc 会先合并（consolidation），把相邻空闲块并入当前块，避免碎片化，合并后的大块再进 unsorted bin。实战含义：想泄露 libc，必须让 chunk 进 unsorted bin（其 fd/bk 指向 main_arena，属 libc 地址），所以第一步是连续 free 7 个同大小 chunk 填满 tcache（用 bins 命令验证 count=7），第 8 个才进 unsorted bin。想利用 fastbin attack，要让 chunk 进 fastbin（同样需先填满 tcache）。想做 overlapping chunks（如 off-by-null，12-10 考过），利用的是合并逻辑。B 错：tcache 未满时根本到不了 unsorted bin；C 错：合并是在'进 unsorted bin 前'做的，合并结果仍会进 unsorted bin（或进一步归并到 small/large bin），不是不进 bin；D 错：满了后进 fastbin/unsorted bin，不是还给 OS（只有 free 极大块、或 mmap 分配的块才直接 munmap 还 OS）。本题与 12-11（tcache counts 与填满）互补：那题讲'为什么要填满 7 个'，本题讲'填满之后 free 决策的完整优先级'，合起来才是 free 行为的全图。"
+    },
+    {
+      "id": "q5",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "格式化字符串",
+      "question": "格式化字符串漏洞的利用本质，是用不同的格式说明符实现'读'或'写'原语。关于 %p、%s、%x、%n 各说明符的作用，下列说法正确的是？",
+      "options": [
+        "%p 输出对应参数自身的值（常用来枚举栈上的内容，找地址、找 Canary）；%s 把对应参数当作一个地址，输出该地址处的字符串（任意内存读）；%n 把'当前已输出的字符数'写入对应参数指向的地址（任意内存写）；%x 以十六进制输出参数自身的值。所以'看栈上有什么值'用 %p，'读某块内存里的内容'用 %s，'往某地址写值'用 %n/%hn/%hhn",
+        "%p 和 %s 作用完全相同，都是输出参数自身的值",
+        "%n 是用来输出一个换行符的，不能写入内存",
+        "%s 只能读纯文本字符串，不能用来读 flag 这类可能含特殊字节的内容"
+      ],
+      "answer": 0,
+      "explanation": "分清每个说明符是'读参数值'还是'读参数指向的内存'还是'写内存'，是格式化字符串利用的第一步。%p / %x：输出参数自身的值（%p 带 0x 前缀、按指针宽度，%x 是十六进制无符号），用于枚举栈——发 'AAAA' + 一串 %p，看输出里哪个位置出现 0x41414141 就能确定输入串的参数偏移（12-07 考过 64 位 offset 从 6 附近起），也能逐个读出栈上的返回地址、Canary、libc 指针等。%s：把参数当地址，读该地址处的字符串到 0x00 停止——这是任意内存读原语，12-09 考过用它读已经在内存里的 flag。%n / %hn / %hhn：写原语，把当前已输出字符数（int / short / char 宽度）写入参数指向的地址，12-11 考过用 %hhn 逐字节改 GOT。B 错：%p 输出参数值本身，%s 输出参数所指地址的内存内容，完全不同；C 错：%n 是写不是输出换行；D 错：%s 读到 0x00 停止，flag 一般不含 0x00 所以能完整读出，若中间含 0x00 可分多次从不同偏移读（12-09 提过分段）。本题是格式化说明符的功能对照表，与 12-09（%s 读 flag 的应用）和 12-11（%n 写原语的应用）互补：那两题是具体场景的应用，本题是底层功能的总览——先认清每个说明符能干什么，再选对应的利用原语。"
+    },
+    {
+      "id": "q6",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "ROP链构造",
+      "question": "当程序内有 syscall; ret 类 gadget，且能凑齐参数寄存器时，可以不走 ret2libc（调用 libc 里的 system），而是直接用 ROP 布置好寄存器后执行 syscall 来 getshell 或读 flag，称为 ret2syscall。请说明：x86-64 上 execve / open / read / write 的 syscall 号与参数寄存器如何布置？ret2syscall 与 ret2libc、SROP 各自适用什么场景？给出关键思路与示例。",
+      "answer": "ret2syscall = 用 ROP 把 syscall 号装进 rax、参数装进 rdi/rsi/rdx，然后跳到 syscall; ret 直接执行系统调用，不经过 libc 函数。\n\nx86-64 系统调用约定：rax = syscall 号，rdi/rsi/rdx = 第 1/2/3 个参数（更多参数用 r10/r8/r9），执行 syscall 指令，返回值在 rax。常用 syscall 号：\n- read：rax=0，rdi=fd，rsi=buf，rdx=count → 把数据读进 buf\n- write：rax=1，rdi=fd（1=stdout），rsi=buf，rdx=count → 把 buf 写出\n- open：rax=2，rdi=文件路径，rsi=flags（O_RDONLY=0），rdx=mode → 返回 fd 在 rax\n- execve：rax=59，rdi='/bin/sh' 地址，rsi=argv（0），rdx=envp（0）→ 替换进程映像拿 shell\n\n布置思路：每个寄存器需要一个对应的 pop xxx; ret gadget（或用 ret2csu/SROP 凑），例如 getshell：\n  payload = padding + p64(pop_rdi) + p64(binsh_addr) + p64(pop_rsi) + p64(0) + p64(pop_rdx) + p64(0) + p64(pop_rax) + p64(59) + p64(syscall_ret)\n先把 rdi/rsi/rdx 摆好，再把 rax 设为 59，最后 syscall。注意 16 字节栈对齐（12-11 考过）在跳 syscall 前也要满足。\n\n三个技术的选型对比：\n- ret2libc：调用 libc 里的现成函数（system/printf 等）。需要先泄露 libc 基址定位函数地址，且程序/libc 里要有能传参的 pop 寄存器 gadget。最通用、最常用，但依赖泄露。\n- ret2syscall：直接调内核系统调用。需要 syscall; ret gadget + 能凑齐 rax 与三个参数寄存器的 pop gadget，且要知道 '/bin/sh' 等字符串的地址（也要泄露或布置）。优势是不依赖特定 libc 函数（seccomp 禁了某些 libc 函数但放行对应 syscall 时，或想绕开 libc 层时有用）；劣势是要凑的 gadget 多（rax + 三个参数寄存器）。\n- SROP（12-08 考过）：只要 pop rax; ret + syscall; ret 两个 gadget，在栈上放一个伪造 sigcontext 帧，用 sigreturn 一次设置所有寄存器 + RIP。用于 gadget 极度匮乏（连 pop rdi/rsi/rdx 都没有）时——ret2syscall 凑不齐参数寄存器就退到 SROP。\n\n选型：gadget 齐全（有 syscall + 各 pop 寄存器）且想直接调系统调用 → ret2syscall；有泄露、想调 libc 函数 → ret2libc（更简单）；gadget 太少凑不齐参数 → SROP。ret2syscall 也常用于 seccomp 题：当 seccomp 禁 execve 但放行 open/read/write 时，用 ret2syscall 做 ORW（open→read→write）直接读 flag，与 12-11 的 ORW shellcode 是同一目标的两种实现（NX 关用 shellcode 版，NX 开/想纯 ROP 用 ret2syscall 版）。\n\n关键要点：ret2syscall 的核心是'rax 放号、rdi/rsi/rdx 放参数、最后 syscall'——每个寄存器都要有 gadget 装载；它是 ret2libc 之外的一条平行路线，在 seccomp 限制 libc 函数、或程序里恰好有 syscall gadget 时特别好用。",
+      "explanation": "最近 7 天 ROP 考了 64 位栈对齐（12-11）、ret2csu（12-10）、SROP 原理与实战（12-08）、ret2dlresolve（12-07）、栈迁移（12-06），但 ret2syscall（直接调系统调用）这条平行路线还没单独出过题。本题补上它，并把它与 ret2libc、SROP 做选型对比——训练的是'看到程序里有 syscall gadget 时，多一条不依赖 libc 函数的路线可选'。ret2syscall 与 SROP 是近亲（都直接用 syscall 指令），区别在于参数怎么来：ret2syscall 用一堆 pop gadget 逐个装，SROP 用一个 sigreturn 帧一次装完；当 pop 寄存器 gadget 够用时 ret2syscall 更直观易调试，不够用时 SROP 兜底。它也呼应 12-11 的 ORW shellcode：同样是 open/read/write 读 flag，NX 关走 shellcode、NX 开走 ROP ret2syscall，目标相同实现不同。"
+    },
+    {
+      "id": "q7",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "glibc 2.32+ 引入 safe-linking，对 tcache/fastbin 中 free chunk 的 fd 指针做混淆：存储值 = (chunk 自身地址 >> 12) XOR 真实 fd。攻击者要篡改 fd 让 malloc 返回目标地址 target，必须先算出重混淆值。关于这个计算，下列说法正确的是？",
+      "options": [
+        "篡改 fd 时应写入 fake_fd = (chunk_addr >> 12) ^ target，其中 chunk_addr 是被篡改 chunk 的自身地址（必须先泄露堆地址才能算出）；右移 12 位是因为页大小 4096=2^12，同一页内所有地址的高（地址长度-12）位相同、低 12 位是页内偏移，用 chunk 自身地址的高位做异或密钥，能保证混淆后的 fd 不直接暴露明文堆指针。解混淆读 fd 时对称计算：real_fd = (chunk_addr >> 12) ^ fd_stored",
+        "safe-linking 只是把 fd 简单加一个常数，不需要知道堆地址就能还原真实 fd",
+        "右移 12 位是为了让计算结果变成 0，方便 glibc 做合法性检查",
+        "safe-linking 混淆的是 chunk 的 size 字段，不是 fd 指针"
+      ],
+      "answer": 0,
+      "explanation": "safe-linking 是现代堆题的第一道门槛，理解它的计算才能做 tcache poisoning。公式：存储值 = (chunk_addr >> 12) ^ real_fd。为什么右移 12 位：页大小是 4096 字节 = 2^12，所以地址的低 12 位是页内偏移（同一页内不同位置不同），高位是页号（同一页内所有地址相同）。glibc 用 chunk 自身地址右移 12 位（即页号部分）作为异或密钥，与真实 fd 异或后存储——这样混淆后的 fd 不再是明文指针，攻击者即使读到了混淆值，不知道 chunk 自身地址（即不知道密钥）也解不出真实 fd。对称操作：读时 real_fd = (chunk_addr >> 12) ^ stored；写时 fake_fd = (chunk_addr >> 12) ^ target（target 是想让 malloc 返回的地址）。这就是为什么'泄露堆地址'是 safe-linking 下利用的前置（12-06 考过无 UAF 读时怎么绕）：没有 chunk 自身地址，既解不开混淆读 fd（看不清链表结构），也算不出重混淆写 fd（投毒值算不对）。B 错：不是加常数，是异或页号，必须知道堆地址；C 错：右移 12 位是取页号做密钥，不是清零；D 错：混淆的是 fd（tcache/fastbin 的单链表指针），size 字段不混淆。补充：glibc 2.32 起 tcache 加 safe-linking，2.33 起 fastbin 也加；做题时先确认版本（2.31 及更早无 safe-linking，可直接改 fd 不用泄露堆地址）。本题与 12-06（无 UAF 读时绕 safe-linking 的替代手段）和 12-09（全约束堆链中用到重混淆）互补：那两题是应用层，本题把 safe-linking 的计算公式与 >>12 的原理讲透，是现代堆题的基本功。"
+    },
+    {
+      "id": "q8",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "内核利用基础",
+      "question": "现代 Linux 内核常开启 SMEP 和 SMAP 保护，分别限制内核态对用户态代码和数据的访问，大幅抬高了内核利用的难度。关于它们的原理与绕过思路，下列说法正确的是？",
+      "options": [
+        "SMEP（Supervisor Mode Execution Prevention）禁止内核态执行用户态页中的代码，封死了 ret2usr（控制内核 RIP 跳到用户态布置的 shellcode）这条路线；SMAP（Supervisor Mode Access Prevention）禁止内核态访问用户态数据，封死了内核 ROP 直接读写用户态内存（如直接读用户态布置的 '/bin/sh' 字符串）的路线。两者可通过在内核 ROP 链中清除 CR4 寄存器对应的 SMEP/SMAP 位来临时关闭，或用 ret2dir（利用物理内存直接映射区中恰好映射了用户数据的物理页）绕过",
+        "SMEP 和 SMAP 开启后，任何内核漏洞都完全无法利用，只能放弃",
+        "SMEP 禁止的是用户态执行内核代码，SMAP 禁止的是用户态访问内核数据",
+        "两者只能通过重新编译内核关闭，漏洞利用过程中无法绕过"
+      ],
+      "answer": 0,
+      "explanation": "SMEP/SMAP 是内核利用的两道重要防护，理解它们挡的是什么、怎么绕，是内核题路线选型的关键。SMEP：CPU 页表项有个标志，开启后 CPU 在 ring0（内核态）取指时，若命中用户态页（U/S 位为用户）则触发 #PF——即内核不能执行用户态代码。这直接封死 ret2usr：把 shellcode 放在用户态、控制内核 RIP 跳过去执行，在 SMEP 开时会崩。SMAP：类似但针对数据访问——内核态不能读写用户态数据，封死了'内核 ROP 直接读用户态布置的参数字符串/结构体'。绕过思路：① 清 CR4 位——CR4 寄存器的 SMEP（bit 20）和 SMAP（bit 21）位控制这两个功能，内核 ROP 链里加一段'pop rcx; mov cr4, rcx'之类的 gadget 把对应位清 0，就能临时关闭 SMEP/SMAP，之后再跳用户态 shellcode 或访问用户态数据；② ret2dir——利用内核的物理内存直接映射区（physmap，把所有物理内存线性映射到内核虚拟地址空间），找到用户态数据所在物理帧在 physmap 中的对应内核虚拟地址，让内核 ROP 访问这个内核地址（不违反 SMAP，因为是内核态地址），间接读到用户数据。与 12-10 的 commit_creds 路线对比：commit_creds 是在内核态调用内核函数，不执行用户态代码、不直接访问用户态数据，所以不受 SMEP/SMAP 直接阻挡——这也是为什么 commit_creds 是现代内核（SMEP/SMAP 全开）下的主流提权路线，而 ret2usr 在老内核（无 SMEP）才常用。B 错：有绕过手段，不是完全无解；C 错：方向说反了，SMEP/SMAP 限制的是内核态对用户态的访问；D 错：运行时可通过清 CR4 位绕过。最近 7 天内核考了 commit_creds 原理（12-10）、内核堆 slab（12-09）、KASLR 泄露（12-06），但 SMEP/SMAP 这两道防护还没单独讲，本题补上——它是理解'为什么现代内核题都走 commit_creds 而不走 ret2usr'的关键。"
+    },
+    {
+      "id": "q9",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "栈溢出",
+      "question": "32 位与 64 位程序构造 ROP 链时，因函数调用约定不同，链的结构差异很大。关于这一差异，下列说法正确的是？",
+      "options": [
+        "32 位 cdecl 约定所有参数通过栈传递（调用前从右往左依次压栈），所以 ROP 链可直接按 [目标函数地址][返回地址][参数1][参数2][参数3]... 的顺序排列，参数紧跟在返回地址之后；64 位 System V 约定前 6 个整型/指针参数通过 rdi/rsi/rdx/rcx/r8/r9 寄存器传递，ROP 链中必须用 pop rxx; ret 类 gadget 把参数从栈上装载到对应寄存器，且调用函数前要满足 16 字节栈对齐（否则 system 等函数内部的 movaps 会崩）",
+        "32 位和 64 位的 ROP 链结构完全相同，都是 [函数地址][参数1][参数2] 直接排列",
+        "64 位程序的参数也全部压栈，不需要 pop 寄存器 gadget 来传参",
+        "32 位 ROP 链同样需要满足 16 字节栈对齐"
+      ],
+      "answer": 0,
+      "explanation": "调用约定决定了参数在哪，也就决定了 ROP 链怎么排。32 位 cdecl：参数全部压栈，调用方在 call 前把参数从右往左 push——所以构造 ROP 链时，只要在函数地址后面、返回地址之后依次放上参数即可，结构简单：padding + [func_addr] + [ret_addr] + [arg1] + [arg2] + [arg3]。例如 32 位 system('/bin/sh')：p32(system) + p32(ret) + p32(binsh)。64 位 System V：前 6 个参数走寄存器（rdi/rsi/rdx/rcx/r8/r9），栈上没有参数槽给你直接放——必须用 ROP gadget 把参数值从栈弹进寄存器：每个参数前加一个 pop rxx; ret（如 pop rdi; ret + 参数值），然后才是函数地址。例如 64 位 system('/bin/sh')：p64(pop_rdi) + p64(binsh) + p64(system)（还可能要加 ret 对齐）。所以 64 位 ROP 的核心工作是'找 pop 寄存器 gadget'，没有就得用 ret2csu（12-10 考过）或 SROP（12-08 考过）凑。另外 64 位有 16 字节栈对齐要求（12-11 考过 movaps 崩溃），32 位只需 4 字节对齐、没有这个坑。B 错：结构差异很大；C 错：64 位前 6 个参数在寄存器；D 错：32 位无 16 字节对齐要求。本题与 12-11（64 位对齐细节）、12-10（32 位 PIE 的 ebx 约束）互补：那两题分别深入了 64 位和 32 位的某个具体坑，本题是传参层的整体对比——先建立'32 位参数在栈、64 位参数在寄存器'这个大局观，再去理解各自的细节坑。这也是为什么 64 位 exploit 通常比 32 位多一步'找 gadget 传参'。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "格式化字符串",
+      "question": "某 64 位菜单题：checksec 为 NX enabled、Canary enabled、PIE disabled、Partial RELRO；存在两处漏洞——① printf(buf) 格式化字符串（buf 在栈上，偏移已知，可任意读栈）；② 栈溢出可覆盖返回地址（read 输入，长度足够放下完整 ROP 链）。程序有 puts 输出函数，运行在远程且未提供 libc 附件。请设计完整 getshell 路线：如何用格式化字符串泄露 Canary 和 libc 基址？泄露后如何构造溢出 payload 绕过 Canary 并 ret2libc getshell？为什么有格式化字符串时，泄露 Canary 比逐字节爆破更优？给出关键思路与 payload 框架。",
+      "answer": "本题是'格式化字符串（负责泄露）+ 栈溢出（负责控制流）'的组合题，Canary 是两者之间的衔接点——格式化负责把 Canary 偷出来，溢出时把它原样填回去绕过校验。\n\n阶段一：用格式化字符串泄露信息（任意读栈）\n格式化字符串的 %N$p 能读栈上第 N 个参数的值，而 Canary、main 返回地址都在栈上，所以一次格式化输入就能把需要的信息全拿出来。\n1. 泄露 Canary：Canary 位于被溢出函数栈帧的 [rbp-0x8]，其值的最低字节固定为 0x00（规范要求，防止被字符串函数顺带泄露）。用 %p 逐个枚举栈上的值（从已知的输入串偏移开始往后扫），找到那个'最低字节为 0x00、且看起来像随机值'的 8 字节——就是 Canary。记为 canary。\n2. 泄露 libc 基址：栈上 main 函数的返回地址落在 __libc_start_main 内部某固定偏移（main 由 __libc_start_main 调用），用 %p 找到最高字节为 0x7f（libc 地址特征，12-11 考过地址判类）且落在 __libc_start_main 附近的值，减固定偏移得 libc_base。或用 %N$s 读某个已绑定函数的 GOT（Partial RELRO 下 GOT 可读，12-09 考过泄露对象选型）。\n3. 锁定 libc 版本（无附件）：最好再泄露一个不同函数的地址，在 libc.rip 多条件交叉验证收敛到唯一版本（12-10 考过），取 system、/bin/sh、one_gadget 的偏移。\n（PIE 关，程序内 gadget / plt / got 地址固定，无需泄露程序基址。）\n\n阶段二：栈溢出 ret2libc getshell（绕过 Canary）\n有了 canary 和 libc_base，构造溢出 payload：\n  payload = b'A' * (buf 到 Canary 槽的偏移)      # 填充到 Canary 前\n          + p64(canary)                          # 原样填回正确 Canary，绕过 __stack_chk_fail\n          + b'B' * (Canary 到返回地址的偏移)      # 通常 Canary 在 [rbp-8]，到返回地址 [rbp+8] 之间是 16 字节（saved rbp + Canary 后到 ret 的距离），精确值由 IDA 栈帧确定\n          + p64(pop_rdi) + p64(binsh)            # rdi = '/bin/sh'\n          + p64(ret_align)                       # 16 字节栈对齐（12-11 考过，按需插入）\n          + p64(system)                          # libc_base + system 偏移\n  其中 binsh = libc_base + next(libc.search(b'/bin/sh'))，system = libc_base + libc.sym['system']。\n发送后程序 ret 到 system，执行 system('/bin/sh') → io.interactive() 拿 shell。\n\n为什么格式化泄露 Canary 比爆破更优：\n- 格式化泄露是'一次命中'：发一个含多个 %p 的串，就能把 Canary 的 8 字节完整、准确地读出来，100% 正确，一次连接搞定。\n- 爆破（12-06 考过）依赖 fork server 模型（子进程继承父进程 Canary 且不重置），要逐字节猜：最低字节已知是 0x00，还要爆破 3~7 字节，每字节最多 256 次尝试，需要成百上千次连接，慢且不稳定，且若服务不是 fork server（每次重启重新随机化 Canary）则爆破完全失效。\n- 本题有格式化字符串这个现成的任意读栈原语，直接读比爆破高效、可靠得多——能用泄露就绝不爆破。\n\n关键要点：\n- 组合题的核心是'让两种漏洞各干各的'：格式化负责信息泄露（Canary + libc），溢出负责控制流劫持（ret2libc）。Canary 是衔接——格式化偷出来、溢出填回去。\n- 两个阶段必须在同一次连接内完成：泄露到的 Canary 和 libc 地址都是本次运行的随机值，下一次连接就变了。\n- 偏移要精确：Canary 槽的位置（[rbp-0x8]）和返回地址的位置（[rbp+0x8]）由 IDA 静态读栈帧确定，再用 cyclic 动态修正（12-07 考过 cyclic）。\n- 对齐别忘了：64 位跳 system 前要满足 rsp%16==8，链里按需插 ret gadget（12-11）。\n- 若程序没有现成输出函数，格式化字符串本身就是泄露口（%p 直接把值打出来），不依赖 puts——所以即便无输出函数，只要有格式化漏洞就能泄露。",
+      "explanation": "最近 7 天的 hard 题分别覆盖了'全约束现代堆完整链'（12-09）、'无输出无附件的 ret2libc vs ret2dlresolve 选型'（12-07）、'seccomp 禁 execve 下的 ORW 终点'（12-08），但'格式化字符串 + 栈溢出 + Canary'这种经典组合还没作为整体考过。本题训练的是组合漏洞的分工协作：格式化字符串天然提供任意读栈，正好用来偷 Canary（绕过溢出时的校验）和 libc 地址；栈溢出负责最终的控制流劫持。核心认知是'Canary 是两种漏洞之间的桥梁'——格式化把它读出来，溢出把它填回去。同时强调'能用泄露就不爆破'的工程直觉：有格式化任意读时，Canary 一次就读准了，没必要走 fork server 逐字节爆破的慢路。本题也串联了最近的多个知识点：%p 枚举栈（12-07 offset）、Canary 最低字节 0x00（12-06）、地址判类 0x7f（12-11）、无附件锁版本（12-10）、64 位对齐（12-11）、cyclic 算偏移（12-07）——是一道阶段性综合题。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "堆利用",
+      "question": "House of Spirit 是一种'伪造 chunk 后释放'的堆利用技术：攻击者在栈上或堆上的可控区域伪造一个看起来合法的 chunk，把指向它的指针传给 free，让 glibc 把这块本不属于堆管理的区域当作空闲 chunk 链入 bin，随后 malloc 同大小就能把它分配回来，从而获得向该区域写入的能力。请说明 House of Spirit 的原理：伪造 chunk 需要满足哪些条件（size 字段合法性、对齐、与 top chunk 的位置关系等）？它与 tcache poisoning 有什么区别？适用场景是什么？给出关键思路。",
+      "answer": "House of Spirit 的核心思想是'欺骗 glibc 把一块非堆内存当成合法的空闲 chunk 回收'——你不需要去篡改一个已经 free 的 chunk（那是 tcache poisoning），而是自己造一个假 chunk 塞进 free 流程。\n\n伪造 chunk 需要满足的条件（glibc 会在 free 时校验，不满足就 abort）：\n1. size 字段合法：\n   - 必须满足对齐：64 位 chunk 按 16 字节对齐，size 必须是 16 的倍数（低 4 位中，低 3 位是标志位 A/M/P，第 4 位起才是大小，所以 size 最低 4 位通常为 0，即 0x...0）。\n   - 必须落在对应 bin 的大小范围内：想让它进 tcache，size 要在 tcache 覆盖的小尺寸范围（一般 < 0x410 左右，具体看 glibc）；想进 fastbin，要在 fastbin 范围内。size 不能超出合理上限（否则会被当成异常）。\n2. 相邻 chunk 的合法性（关键校验）：glibc free 时会检查下一个物理相邻 chunk（victim + size 处）的 size 字段——它必须也合法（满足对齐、且 inuse 位 P 的状态合理），不能是未映射的非法地址。所以伪造 chunk 时，要确保'假 chunk 的 size 所指向的下一个 chunk 头位置'处也有一个看起来合法的 size 值（可在可控区域提前布置），否则 glibc 读到非法地址会崩。\n3. 不能与 top chunk 冲突：若伪造的 chunk 在堆上且恰好与 top chunk 相邻，free 时 glibc 可能尝试把它与 top chunk 合并（触发 top chunk 相关检查），导致异常——通常让伪造 chunk 远离 top chunk，或让它的 size 指向一个不与 top 相邻的位置。\n4. tcache 的 key 字段（2.29+）：free 进 tcache 时会在 chunk 用户区 +0x10 处写 key，伪造时这块区域要可写（栈/可控堆区满足），否则写 key 时崩。一般伪造时让 +0x10 处是可写的即可。\n5. 地址可写：整个伪造 chunk 区域（chunk 头 + 用户数据区）必须在可写内存里（栈、堆、bss 都行），因为 free/malloc 会读写它。\n\n满足后，free(假chunk指针) → 进 tcache（或 fastbin）→ malloc(同大小) 返回这个假 chunk → 攻击者获得向该区域写入的能力。若假 chunk 造在栈上，就实现了'向栈上某位置分配并写入'，可进一步布置 ROP 链或覆盖返回地址；若造在某个全局函数指针附近，可篡改该指针。\n\n与 tcache poisoning 的区别：\n- tcache poisoning（12-09 全约束链考过）：篡改一个已经在 tcache 里的真实 free chunk 的 fd 指针，让 malloc 返回 fd 指向的目标地址。需要：有一个真实 free chunk 可篡改（UAF 写 / double free）+ 知道堆地址（safe-linking 下算重混淆）。\n- House of Spirit：不依赖现成的 free chunk，而是自己伪造一个全新的 chunk 去 free。需要：能控制一块内存的内容（伪造 chunk 头）+ 能把指向它的指针传给 free。不需要篡改已有 chunk 的 fd，也不一定需要泄露堆地址（若伪造在栈上，栈地址已知或可泄露）。\n- 简单说：poisoning 是'改已有链表节点的指针'，Spirit 是'造一个新节点塞进链表'。\n\n适用场景：\n- 程序有 free 功能但你手上没有现成的 free chunk 可投毒（比如管理数组里没有已释放的指针，或没有 UAF 写改 fd 的口子），但你能控制某块内存的内容并让程序 free 一个你指定的指针 → House of Spirit。\n- 想把 chunk 分配到一个特殊区域（如栈上、某个全局结构体附近），而堆里没有合适的投毒目标 → 伪造 chunk 到目标区域 free 再拿回。\n- 配合栈地址泄露（12-08 考过 __environ）：把假 chunk 造在栈上已知地址，free 后 malloc 拿回，实现向栈写 → 可覆盖返回地址或布置 ROP，是一种'借堆分配向栈写'的迂回路线。\n\n关键要点：\n- House of Spirit 的成败全在'伪造的 chunk 能不能骗过 free 的校验'——核心是 size 合法 + 下一个相邻 chunk 的 size 也合法。调试时用 bins/heap 命令看假 chunk 有没有成功进 bin，若 free 时 abort，多半是相邻 chunk size 校验没过，回去在假 chunk 后面补一个合法 size。\n- 现代 glibc（2.32+）对 free 的 chunk 有更多完整性检查（如 tcache 双重 free 检测、safe-linking），但 House of Spirit 伪造的是'第一次 free'的新 chunk，不触发 double free 检测，只要 size 和相邻校验过关就能进 bin——这是它在现代版本下仍可用的原因。\n- 它是 tcache poisoning 之外的另一条'获得任意分配/任意写'的路径，当投毒条件不满足时值得想到它。",
+      "explanation": "最近 7 天堆题覆盖了 tcache 填满泄露（12-11）、off-by-null（12-10）、double free（12-10）、unsorted bin attack（12-09）、fastbin size 校验（12-08）、large bin attack（12-07）、House of Force 失效（12-06）、safe-linking 绕法（12-06）、全约束完整链（12-09）、终点选型（12-11），但 House of Spirit 这条'伪造 chunk 去 free'的技术还没考过（12-06 只提了一句名字）。本题补上它：核心是理解 free 对 chunk 的校验条件（size 合法、相邻 chunk 合法），以及它与 tcache poisoning 的本质区别——一个是造新节点塞链表，一个是改已有节点的指针。House of Spirit 在现代 glibc 下仍可用（因为是首次 free 不触发 double free 检测），是投毒条件不满足时的替代路径，也能实现'向栈/特殊区域分配写入'的特殊效果。理解了'glibc free 时到底校验什么'，才能理解为什么伪造一个 chunk 能骗过它——这和 12-08 的 fastbin size 校验、12-10 的 off-by-null P 位校验是同一类知识（glibc 的边界检查在哪、怎么满足/绕过）。"
+    }
+  ]
+}
