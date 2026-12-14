@@ -19,4 +19,8 @@ pnpm-debug.log*
 
 # macOS-specific files
 .DS_Store
-Icon
+Icon
+
+# pwndaily local temp/test files
+public/labs/pwndaily/quizzes/_pytest.tmp
+public/labs/pwndaily/quizzes/_cn.txt
