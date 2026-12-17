@@ -1,0 +1,150 @@
+{
+  "date": "2026-12-17",
+  "title": "Pwn 每日一练 · Day 027",
+  "topics": [
+    "保护机制",
+    "shellcode",
+    "GDB调试",
+    "IDA逆向",
+    "pwntools",
+    "GOT/PLT",
+    "格式化字符串",
+    "堆利用",
+    "内核利用基础",
+    "ROP链构造",
+    "IO_FILE"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "保护机制",
+      "question": "关于 PIE（Position Independent Executable，位置无关可执行文件）与 ASLR 的关系，以及 PIE 程序的地址泄露与基址重定位，下列说法正确的是？",
+      "options": [
+        "PIE 是编译时选项，让程序的代码段/数据段地址支持运行时随机化；ASLR 是内核运行时机制，随机化栈/堆/共享库（libc）地址。两者独立随机化、无固定关联。PIE 程序泄露到任意一个程序内固定偏移的地址，减去该符号在二进制中的固定偏移，即得程序基址；之后所有 PLT/GOT/符号地址 = 基址 + 各自偏移。checksec 只能检查程序的 PIE 属性，无法查看系统 ASLR 是否开启",
+        "PIE 和 ASLR 是同一个东西的两个名字，开启 PIE 就等于开启了 ASLR",
+        "PIE 开启后程序地址固定不变，只有 libc 地址随机化",
+        "checksec 显示 PIE enabled 时，程序的 main 函数地址每次运行都相同，可直接硬编码进 ROP 链"
+      ],
+      "answer": 0,
+      "explanation": "PIE 与 ASLR 是两层独立的随机化。PIE 是编译时（-fPIE/-pie）让可执行文件的段地址可重定位，加载时由动态链接器给整个程序加一个随机基址——所以 PIE 程序的 .text/.bss/.plt/.got 每次运行整体平移，单个符号的偏移不变但绝对地址每次都变；ASLR 是内核机制，随机化栈、堆、mmap 区（含共享库 libc）的映射基址。两者的随机值相互独立、没有固定关系，所以利用时必须分别算各自的基址：泄露一个程序内地址减其偏移得程序基址，泄露一个 libc 地址减其偏移得 libc 基址，不能混着减。PIE bypass 的通用方法：泄露任意一个程序内地址（如格式化字符串读栈上 main 的返回地址、或程序 .text 内某个固定符号的运行时地址），减去该符号在二进制中的固定偏移即得程序基址，再给 pwntools 的 elf.address 赋值（12-10 考过这一操作层），后续 elf.plt/got/symbols 会自动加基址。checksec 显示的是程序的编译属性（PIE 是否开启），ASLR 是系统运行时状态，checksec 看不到——要看 ASLR 需 cat /proc/sys/kernel/randomize_va_space（0 关 / 1 部分 / 2 全）。B 错：两者不同层、不同机制；C 错：PIE 开时程序地址也随机；D 错：PIE 开时 main 地址每次运行不同，不能硬编码。本题衔接 12-10（elf.address 赋值操作）——那题讲“拿到基址后怎么让取地址自动化”，本题讲“基址怎么来、PIE 与 ASLR 为什么要分开算”，是 PIE 题从原理到操作的完整闭环。最近 7 天保护机制考了 Canary(12-14)、NX(12-11)、RELRO(12-10)，PIE/ASLR 这对组合还没单独出题（12-07 考过但已超 7 天窗口），本题补上。"
+    },
+    {
+      "id": "q2",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "shellcode",
+      "question": "当程序的输入函数禁止 shellcode 中出现某些字节（坏字符，如 0x00 被 strcpy 截断、0x0a 被 gets 截断、0x20/0x09 被 scanf 的 %s 截断）时，直接写的 shellcode 含这些字节就会被截断导致执行失败。通用绕过手法是对 shellcode 做编码：在 shellcode 前面加一段短小的 ______（两个英文单词）stub，它运行时把后面的编码数据逐字节 ______ 成原始机器码再跳转执行。最常用的编码方式是 ______ 运算（选一个单字节密钥 k，编码 c=s op k，解码时再做一次相同运算即还原，因为 s op k op k == s）。pwntools 中可用 ______ 模块对 shellcode 编码并自动生成解码 stub，通过 avoid 参数指定要排除的坏字符。（依次填）",
+      "answer": [
+        "decoder;解码/还原;xor/异或;encoders",
+        "decoder，解码，异或，encoders",
+        "decoder;解码;xor;pwnlib.encoders"
+      ],
+      "explanation": "shellcode 编码是 NX 关但输入有坏字符限制时的必备技能。原理：原始 shellcode 若含输入函数的截断字节（0x00 对 strcpy/printf、0x0a 对 gets、0x09/0x20 对 scanf %s），发到一半就停，后面的字节进不来，shellcode 残缺必然崩。解决：先把原始 shellcode 用可逆变换编码成不含坏字符的字节串，再在前面拼一小段 decoder stub——程序执行时先跑 stub，stub 遍历后面的编码区逐字节解码还原，然后跳到还原后的 shellcode 执行。因为 stub 本身很短，容易手工写出不含坏字符的版本（或 stub 自身也编码）。xor 编码最常用：选密钥 k（1 字节），编码 c = s ^ k，解码 s = c ^ k（xor 自反）；选密钥时遍历 k 从 1 到 255，确保编码后所有字节都不在坏字符集里且 k 本身不是坏字符。pwntools 的 pwnlib.encoders 模块提供 encode(shellcode, avoid=b'\\x00\\x0a') 自动完成编码并生成对应解码 stub，省去手写。注意两点：① 解码 stub 要能正确定位编码区起始（通常用 call/pop 或 lea 取当前指令地址计算偏移）；② stub 执行区域必须可写（要回写解码结果）——NX 关时栈可写可执行满足。本题衔接 12-11（ORW shellcode 内容）和 12-13（格式化说明符）——那两题假设 shellcode 能完整写入，本题补“写不进去时怎么编码绕过坏字符”的工程细节，是 NX 关题目的另一半实操。"
+    },
+    {
+      "id": "q3",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "调试需要命令行参数的程序（如 ./pwn arg1 arg2，或题目从 argv 读取配置）时，在 GDB 里如何指定参数再 run？下列说法正确的是？",
+      "options": [
+        "在 GDB 中用 set args arg1 arg2 设置运行参数（参数含空格时用引号包裹，如 set args \"hello world\"），用 show args 查看当前设置的参数，之后 run（或 r）启动程序就会带上这些参数；也可直接 run arg1 arg2 在启动时一次性指定参数；还可在启动 GDB 时用 gdb --args ./pwn arg1 arg2 连程序带参数一起载入",
+        "GDB 无法给程序传命令行参数，必须退出 GDB 在 shell 里运行",
+        "只能在启动 GDB 时用 gdb --args 指定，运行过程中不能修改参数",
+        "用 set args 设置后参数会永久写入二进制文件，下次不带 GDB 运行也带上"
+      ],
+      "answer": 0,
+      "explanation": "set args 是 GDB 指定运行时参数的标准命令，调试依赖 argv 的题目（如从 argv[1] 读 flag 路径、或题目给了特定启动参数、或内核 LKM 需要传参）时必用。set args arg1 arg2 设置后，run 启动会把这些作为 argv 传给目标程序；show args 查看当前值（怕设错时先核对）；不带参数地 set args 会清空参数。参数含空格/特殊字符时用引号：set args \"a b\" \"c d\"。也可启动时一次性 run arg1 arg2（等价于 set args 后 run）。若想在启动 GDB 时就连程序带参数一起载入，用 gdb --args ./pwn arg1 arg2（--args 后面第一个是程序，其余是参数）——适合写脚本批量调试。注意：参数只是 GDB 启动子进程时传递的，不会修改二进制文件本身（D 错）。还要区分：set args 设的是程序的 argv；而 GDB 里要主动调用某函数传参用 call 函数名(参数)，两者不同。最近 7 天 GDB 考了单步命令 n/s/ni/si(12-14)、x 命令看内存(12-13)、断点管理(12-11)、heap/bins 命令(12-10)，但“怎么给程序传 argv”这条实用操作还没考过，而很多题目（尤其是需要指定输入文件、内核模块、或启动配置的题）都要用到，本题补上。"
+    },
+    {
+      "id": "q4",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "逆向分析时，IDA 默认给变量、函数、参数起的名字（如 v4、v5、sub_401234、arg_0）往往无意义，读起来很吃力。关于 IDA 的重命名与注释标注操作，下列说法正确的是？",
+      "options": [
+        "把光标放到要命名的变量/函数/参数/全局变量上按 N 键可重命名（重命名后所有交叉引用处同步更新）；按 ; 键给当前地址加一条普通注释（只在该处显示）；按 / 键加一条可重复注释（会显示在所有引用该地址的位置，适合标注全局变量或结构体字段的含义）；Tab 键在反汇编视图与伪代码（F5 反编译）视图间切换",
+        "IDA 不支持修改默认名字，只能导出后用外部编辑器改",
+        "按 N 键只能重命名全局函数，不能重命名局部变量或参数",
+        "注释只能加在函数开头，不能加在任意指令或数据上"
+      ],
+      "answer": 0,
+      "explanation": "标注是逆向分析“把反汇编读成人话”的核心操作，不做标注的分析很难推进。N 重命名：光标放到任何符号（函数名、局部变量、参数、全局变量、结构体字段）上按 N，输入新名字，所有交叉引用处同步更新——把 v4 改成 read_buf、sub_401234 改成 vuln、arg_0 改成 fd，整个伪代码瞬间可读。; 普通注释只在当前地址这一处显示；/ 可重复注释会显示在所有引用该地址的位置——特别适合给全局变量/常量加说明（比如给存放菜单函数指针表的全局数组加注释“存储菜单选项回调的函数指针表”，那么所有读它的位置都能看到这条注释，不用每个位置都重复加）。Tab 切换反汇编/伪代码：F5（或 Tab）把函数反编译成类 C 伪代码，读逻辑快；再按 Tab 切回汇编看细节（如精确的栈偏移、指令级 gadget、机器码）。这些是分析流程里最高频的操作，与 12-14 的 patch（改字节验证思路）、12-13 的 xrefs（找谁引用了谁）、12-10 的导航搜索（快速定位）配合：先定位→再标注读顺→必要时 patch 验证，构成完整逆向流。最近 7 天 IDA 考了 patch(12-14)、交叉引用(12-13)、读栈帧估偏移(12-11)、导航搜索(12-10)，标注这条基础操作在 12-14 的解释中被顺带提及（“已学的 N/;/Tab”）但没单独出过题，本题补上它的具体语义与可重复注释的用途。"
+    },
+    {
+      "id": "q5",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "栈溢出题动态实测“从输入缓冲区起始到返回地址要填多少字节 padding”时，最可靠的工具是 pwntools 的 cyclic。cyclic(N) 生成一段长度为 N 的模式字符串，基于 De Bruijn 序列，其特点是任意连续 ______ 字节（32 位）或 ______ 字节（64 位，由 context.arch 决定）窗口都唯一不重复。程序崩溃后，把被覆盖到的返回地址值（如 RIP 变成 0x6161616161616166）用 ______ 函数反查，即可得到该模式串在输入中的起始下标，也就是 padding 偏移。注意：若 context.arch 没设成 'amd64'，cyclic 默认按 ______ 位（4 字节窗口）生成，64 位程序的崩溃地址会匹配失败。（依次填）",
+      "answer": [
+        "4;8;cyclic_find;32",
+        "4，8，cyclic_find，32"
+      ],
+      "explanation": "cyclic 是定位溢出偏移的神器，比逐个试长度高效得多。原理基于 De Bruijn 序列：cyclic 生成的串中，任意连续 4 字节（i386）或 8 字节（amd64）子串都只出现一次——所以崩溃时 RIP 里的值（被覆盖的返回地址）对应串中唯一位置。用法：io.sendline(cyclic(200)) 让程序溢出崩溃，拿到 RIP 的值（GDB 里 p $rip，或 core 文件，或远程看崩溃回显）；用 cyclic_find(0x6161616161616166) 得到偏移——这个偏移就是从输入起始到返回地址槽的字节数，即 padding 长度（不含返回地址本身）。两个高频易错点：① 位数——64 位必须先 context.arch='amd64'（或 context(arch='amd64')），cyclic 才用 8 字节窗口生成；默认是 i386 的 4 字节窗口，64 位崩溃地址是 8 字节，用 4 字节窗口的 cyclic_find 匹配不到或匹配错位置。② cyclic_find 接受整数（崩溃地址值）或字节串；远程拿不到 RIP 时，可让程序把崩溃地址回显出来（如格式化字符串泄露），或用 core 文件分析。cyclic 与 12-10 的静态估偏移（读 IDA 栈帧算 buf 到 rbp 的距离）互补：静态先估范围、cyclic 动态精修，两者不一致说明栈帧读错或溢出点判断有误。最近 7 天 pwntools 考了发送函数(12-14)、接收函数(12-13)、context/asm/shellcraft(12-11)、ELF 取地址(12-10)，cyclic 定位偏移这条高频操作只在 12-10 的解释里被提到、12-07 考过基本用法（已超 7 天窗口），本题补上它的原理（De Bruijn 唯一窗口）和位数易错点——很多初学者 cyclic_find 返回错误或匹配不到，根源就是 context.arch 没设对。"
+    },
+    {
+      "id": "q6",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "GOT/PLT",
+      "question": "Partial RELRO 下 .got.plt 可写，“篡改 GOT 表项劫持函数调用”是经典的 getshell 路线：把某个被频繁调用的导入函数的 GOT 表项改成 system（或 one_gadget），程序下次正常调用该函数时就调到 system。请说明：为什么常选 atoi 作为篡改目标（而不是随便一个函数）？需要哪些前置泄露？payload 怎么构造？它与 Full RELRO 的关系？给出关键思路。",
+      "answer": "为什么选 atoi：\n菜单题里用户输入选项后，程序常调用 atoi(input) 把字符串转成整数来走 switch 分支——atoi 被高频调用，且它的参数恰好是用户可控的输入字符串（你发什么，atoi 的参数就是什么）。把 atoi 的 GOT 改成 system 后，程序下次调 atoi(你的输入) 就变成 system(你的输入)：只要你的输入是 \"/bin/sh\"（或 \"sh\"），就直接 getshell，不需要另找传参途径——这是 atoi 成为 GOT 劫持首选目标的根本原因：它既是高频调用点，又自带可控参数字符串。其他函数若参数不可控，改了 GOT 也传不进 \"/bin/sh\"，利用价值低。\n\n前置条件：\n- 保护：Partial RELRO（.got.plt 可写）。Full RELRO 下 .got.plt 合并进 .got 并设为只读，此路不通（12-10 考过 RELRO 等级判定）。\n- 泄露：需要 libc 基址（定位 system 地址）→ 用任意读原语泄露一个已绑定函数的 GOT（如 puts 的 GOT；12-14 强调过泄露对象要选已调用过的函数，否则 GOT 里是回退地址不是 libc 地址）。若程序开 PIE，还要先泄露程序基址定位 atoi 的 GOT 地址（q1 考过 PIE bypass）。\n- 写原语：能往 atoi GOT 地址写 8 字节——格式化字符串 %n 系列（12-11 考过字节排布）、堆任意写、或栈溢出后布置 ROP 调 read 往 GOT 写等。\n\npayload 思路（以格式化字符串写 GOT 为例，Partial RELRO + 有格式化漏洞）：\n1. 泄露 libc 基址：用 %N$s 读某个已调用过函数的 GOT（如 puts@got），得 libc 地址 → libc_base = leak - libc.symbols['puts']。\n2. 算目标：system_addr = libc_base + libc.symbols['system']；atoi_got = elf.got['atoi']（PIE 开需先 elf.address = code_base 重定位）。\n3. 用格式化 %hhn 逐字节把 atoi_got 的 8 字节改成 system_addr（12-11 考过：目标地址放格式化串尾部避 0x00 截断、分 8 次写、用 %Nc 控制已输出字符数）。\n4. 触发：让程序再次走菜单读选项 → 它调 atoi(你的输入) → 实际调 system(你的输入) → 发送 \"/bin/sh\" 或 \"sh\" → getshell。\n\n与 Full RELRO 的关系：\n- Partial RELRO：.got.plt 可写，GOT 劫持可行，是改 atoi→system 的前提。\n- Full RELRO：.got.plt 只读，GOT 篡改封死，必须换路线（泄露后走栈溢出 ret2libc，或堆 FSOP，12-11 考过 2.34+ 终点选型）。\n- 判定：checksec 看 RELRO 等级，或 readelf -l 看 GNU_RELRO 段 + BIND_NOW 标志（12-10 考过）。\n\n关键要点：GOT 劫持选目标的核心是“该函数被调用且其参数可控”——atoi 完美满足（菜单题高频调用 + 参数就是你的输入）；Partial RELRO 是前提，Full RELRO 封杀此路；泄露 libc 定位 system 是必要前置。这也是做题时扫一眼 checksec 后 RELRO 的决策意义：Partial 就多一条“改 GOT”的捷径，Full 就别想了。",
+      "explanation": "GOT 劫持改 atoi→system 是 Partial RELRO 题目的经典捷径，最近 7 天 12-14 考了延迟绑定（GOT 何时被填充真实地址、为什么泄露要选已绑定函数）、12-10 考了 RELRO 等级（.got.plt 可写性判定），但没有一道把“改哪个函数的 GOT、为什么选它、怎么构造”这条实操线串起来。本题补上：核心判断是“找一个被调用且参数可控的导入函数”，atoi 因菜单题高频调用且参数就是用户输入而成为首选——改完它，下次菜单输入什么就 system 什么，连传参都省了。训练的是拿到 Partial RELRO 题目时的路线意识：先想能不能改一个高频调用点的 GOT，而不是直接上复杂的 ROP 链。它也衔接 12-14（延迟绑定解释了泄露对象选型）和 12-11（%hhn 写 GOT 的字节排布）——本题是这两个知识点的应用落地。"
+    },
+    {
+      "id": "q7",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "格式化字符串",
+      "question": "利用格式化字符串漏洞时，第一步是确定“我们的输入串在 printf 看来是第几个参数”（参数偏移 offset），因为 %N$p 的 N 必须对准输入串所在的栈槽才能正确读写。关于 offset 的确定方法，下列说法错误的是？",
+      "options": [
+        "64 位程序前 6 个整型/指针参数走寄存器（rdi/rsi/rdx/rcx/r8/r9），第 7 个参数起才在栈上；printf 的格式化串本身是第 1 个参数（rdi），所以输入串若恰好在栈顶第一个槽，对应 offset 常从 6 附近开始。但不同函数栈帧布局不同，必须实测，不能凭经验固定写死",
+        "实测方法：发送 \"AAAA\" + 一串 \"%p.\"（如 %p.%p.%p...），看输出里哪个位置出现 0x41414141（AAAA 的十六进制），那个位置号就是输入串的 offset；或用 \"%N$p\" 逐个试 N，直到输出 0x41414141",
+        "只要是 64 位程序，offset 就固定是 6，不需要实测",
+        "offset 确定后，%N$p 读该槽的值（泄露地址/Canary）、%N$s 读该槽指向地址的字符串、%N$n 向该槽指向的地址写——读写都依赖这个 N"
+      ],
+      "answer": 2,
+      "explanation": "C 错：64 位 offset 的起始值受具体函数栈帧影响——格式化串是 printf 的第一个参数（rdi），后面的参数依次对应 rsi/rdx/rcx/r8/r9 再往后才是栈。如果程序是 printf(buf) 且 buf 是某个函数的局部变量，buf 之后的栈布局取决于该函数的 prologue、其他局部变量、对齐填充等，所以输入串所在槽可能对应 offset 6、也可能是 7 或 8，必须实测，不能写死 6（12-13 考过 64 位参数前 6 个在寄存器，但没强调 offset 要实测不能猜）。A 正确：64 位前 6 参数在寄存器，第 7 个起在栈，格式化串占第 1 个（rdi），所以输入串的栈槽通常对应 offset 6 附近（第 6 个参数 = 栈上第 1 个槽），但这是“附近”不是“固定”。B 正确：实测标准做法是发 \"AAAA\" + 多个 %p，扫描输出找 0x41414141 的位置——那个位置号就是输入串的 offset；用 \"%N$p\" 逐个试更精确（裸 %p 会把寄存器参数也打出来，数数容易错）。D 正确：offset 是格式化利用的基石，%N$p 读值、%N$s 读内存、%N$n 写内存，N 全靠它。补充易错点：① 输入串长度要足够覆盖到目标 offset（若 offset 很大，输入串前半部分要填满到该位置）；② 32 位 offset 从 1 起（参数全在栈，格式化串是第 1 个），与 64 位不同；③ Canary、返回地址等都在栈上，确定 offset 后顺藤摸瓜就能找到它们的槽位。本题补“offset 必须实测不能猜”这条铁律——很多初学者格式化利用崩在 offset 错，根源是凭经验写 6 而没实测，12-13 的说明符功能题和 12-11 的 %n 写题都假设 offset 已知，本题补上怎么确定它。"
+    },
+    {
+      "id": "q8",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "unsorted bin attack 是一种利用 unsorted bin 中 chunk 的 bk 指针，向“任意地址写入一个 main_arena 相关地址（libc 地址）”的半任意写原语。请说明它的原理：free 进 unsorted bin 的 chunk 其 fd/bk 指向哪里？攻击者篡改 bk 后，glibc 在什么操作时会触发写、写到哪里、写的是什么值？这个原语能做到什么、不能做到什么？如何与其他原语配合转化？给出关键思路。",
+      "answer": "原理：\n当一个 chunk 被 free 进 unsorted bin（需先填满对应大小类的 tcache，12-11 考过），glibc 把它链入 unsorted bin 循环双向链表，链表头是 main_arena 里的哨兵节点 unsorted_chunks(av)（av 即 main_arena 指针）。新 free chunk 的 fd 和 bk 都被设成指向 main_arena 内部（unsorted_chunks(av) 及其 bk），所以读 free chunk 的 fd/bk 能泄露 libc 地址（12-11 考过泄露，这是读方向）。\n\n攻击方向（写）：\n若攻击者能篡改 unsorted bin 中某个 chunk 的 bk 指针（通过 UAF 写或堆溢出），把它改成目标地址 target，那么下次 malloc 从 unsorted bin 取块触发摘链时，glibc 执行的关键操作为：\n  bck = victim->bk;          // bck = target（攻击者指定的地址）\n  ...\n  bck->fd = unsorted_chunks(av);   // ← 关键写：把 unsorted_chunks(av) 的地址（一个 libc 地址）写到 target+0x10 处（fd 字段在 chunk 用户区偏移 0x0，即 chunk 头后 0x10）\n即向 target + 0x10 写入一个 main_arena / unsorted_chunks 相关的 libc 地址。这就是 unsorted bin attack：写入地址由攻击者选（target），但写入的值固定（是 libc 内部地址，不可控）。\n\n现代 glibc 的校验：\n2.34+ 摘链时增加了 bck->fd == victim 的检查，若不等则判定损坏并 abort——简单篡改 bk 会被检测到，需用 tcache stashing unlink attack 等变体绕过（让 bck->fd 恰好等于 victim）。所以纯 unsorted bin attack 多见于 glibc 2.27~2.33，新版本需用变体。\n\n能做到什么 / 不能做到什么：\n- 能：向任意地址（+0x10 偏移处）写一个 libc 地址。\n- 不能：控制写入的具体数值（只能写那个固定的 libc 地址）；不能直接 getshell。\n- 这是一个“地址可控、值不可控”的半任意写原语。\n\n如何配合转化：\n单独 unsorted bin attack 不够 getshell，需配合：\n1. 配合 global_max_fast 篡改：把 libc 地址写进 global_max_fast（控制 fastbin 最大大小阈值的全局变量），让它变成一个很大的值，于是更大的 chunk 也走 fastbin 逻辑——再配合 fastbin attack 在大 chunk 上拿任意分配（House of Lore 等组合）。这是 unsorted bin attack 最经典的用法。\n2. 配合已有任意写原语：若已有 tcache poisoning 等任意写（12-14 考过），unsorted bin attack 的“写一个 libc 地址”可用于在目标区域伪造一个合法的 libc 指针以满足某些校验，再配合其他操作。\n3. 注意与泄露区分：若只是想泄露 libc，直接读 unsorted bin chunk 的 fd/bk 即可（不用 attack）；attack 是写方向，是“把写原语投向哪里”的一环。\n\n关键要点：unsorted bin attack 的本质是“摘链时 bck->fd = unsorted_chunks(av) 这条写操作被利用”，实现向任意地址写一个 libc 地址；它是地址可控但值不可控的半任意写，常配合 global_max_fast 篡改扩大 fastbin 范围，或与 tcache 原语组合；2.34+ 加了校验需用变体绕过。与 12-14 的 tcache poisoning（值可控的全任意写）形成对比：poisoning 能写任意值到任意地址但需要 UAF 写改 fd + 泄露堆地址过 safe-linking，unsorted bin attack 条件不同、能力更弱，两者是不同场景下的原语选型。",
+      "explanation": "最近 7 天堆题密集覆盖了 tcache poisoning(12-14)、House of Spirit(12-13)、double free(12-10)、off-by-null(12-10)、safe-linking(12-13)、free 去向决策(12-13)、tcache counts(12-11)、chunk 头结构(12-14)，但 unsorted bin attack（利用摘链写操作的半任意写）还没在 7 天内单独展开（12-07 考 large bin attack 时顺带提过，已超窗口）。本题补上这条经典原语：核心是理解“free 进 unsorted bin 时 fd/bk 指向 main_arena”和“摘链时 bck->fd = unsorted_chunks(av) 这条写”，以及它“地址任意、值固定”的特性。训练的是区分不同堆原语能力边界的能力：拿到一个原语先问“地址可控吗、值可控吗”，unsorted bin attack 是前者可控后者不可控的典型，常作为组合链的一环而非独立 getshell。它也衔接 12-11（unsorted bin 泄露 libc，读方向）——本题是写方向，读写同源，帮助建立 unsorted bin 的完整认知。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "内核利用基础",
+      "question": "内核利用中，通过内核 ROP 调用 commit_creds(prepare_kernel_cred(0)) 把当前进程提权为 root 后（12-10 考过原理），不能直接从内核态 ret 回用户态，必须安全地返回用户态才能以 root 身份继续执行。请说明：为什么不能直接 ret？安全返回需要恢复哪些状态？swapgs 和 iretq 各做什么？iret 返回帧需要哪些字段？给出关键思路。",
+      "answer": "为什么不能直接 ret 回用户态：\n进入内核态（通过 syscall / 中断）时，CPU 自动完成一系列状态切换：① 把用户态的 rsp、rip、rflags、cs、ss 等保存起来（syscall 模式下存到 MSR / 内核栈）；② 切换到内核栈；③ 执行 swapgs 把 GS 基址从用户态 TLS 切换到内核态 per-cpu 区（GS 指向内核的 current_task 等结构）。提权完成后若直接 ret 回用户态：CPU 仍处于内核态（CS 还是内核代码段、GS 还是内核态、rsp 还是内核栈），却去执行用户态地址的指令——会因段状态/权限错乱崩溃，且 SMEP 开启时内核态执行用户态代码直接触发 #PF。必须用 iretq（中断返回指令）让 CPU 完整还原进入内核前的用户态上下文，才能正确回到用户态。\n\n安全返回要恢复的状态：\n- CS（代码段选择子）：从内核代码段改回用户代码段（RPL=3 用户态权限）。\n- RIP：回到用户态希望继续执行的地址（如 system 调用点之后，或一段用户态 shellcode）。\n- RFLAGS：还原用户态标志（尤其 IF 中断允许位）。\n- RSP / SS：切回用户栈（用户态的栈指针和栈段）。\n- GS：swapgs 切回用户态 TLS。\n\nswapgs 和 iretq 的分工：\n- swapgs：交换 GS 基址寄存器与 IA32_KERNEL_GS_BASE MSR 的值。进入内核时 swapgs 把 GS 换成内核 per-cpu 区（指向 current_task）；返回用户态前必须再 swapgs 一次把 GS 换回用户态 TLS——否则回到用户态后 GS 还指着内核区，用户态程序访问自己的 TLS（如 errno、线程局部变量）会读到内核数据而崩溃。swapgs 必须在 iretq 之前执行。\n- iretq：从内核栈弹出 5 个值恢复到用户态，是 CPU 提供的“从高权限返回低权限”的唯一正规途径（32 位是 iret，64 位是 iretq）。\n\niret 返回帧字段（64 位，iretq 从栈顶由低到高依次弹出）：\n  1. RIP    — 返回后执行的用户态地址（如 system 或 shellcode 地址）\n  2. CS     — 用户代码段选择子（常见 0x23 或 0x33，RPL 必须为 3）\n  3. RFLAGS — 用户态标志（通常 0x202，IF 位置 1 允许中断）\n  4. RSP    — 用户态栈指针（一个合法的用户态可写栈地址）\n  5. SS     — 用户栈段选择子（常见 0x2b 或 0x1b，RPL=3）\n布置好这 5 个字段在栈上，再执行 swapgs，然后 iretq，CPU 就回到 RIP 指向的用户态代码、以 root 权限执行。\n\n内核 ROP 中的构造：\n- 需要能控制内核栈内容（内核栈溢出，或任意写把帧布置到内核栈）。\n- 需要 swapgs 指令的内核地址和 iretq 指令的内核地址（泄露内核基址后定位，12-14 考过 KASLR 泄露）。\n- 需要一个用户态已知地址（作 RIP）和用户态栈地址（作 RSP）——用户态地址在进入内核前已知，如 exp 里 mmap 一块 rwx 内存放 shellcode，其地址已知。\n- 经典套路：commit_creds 提权后，ROP 链末尾布置 swapgs; iretq，iret 帧的 RIP 指向用户态一段起 shell 的代码（或直接 cat /flag），RSP 指向用户态栈。\n\n关键要点：\n- 提权只是改了 cred（current->cred 变成 root），但要用上 root 权限必须回到用户态执行——因为文件操作、execve 等都在用户态发起。\n- swapgs 恢复 GS、iretq 恢复 CS/RIP/RFLAGS/RSP/SS，两者缺一不可，顺序是先 swapgs 后 iretq。\n- CS/SS 的 RPL 必须是 3（用户态），否则 iretq 后还在 ring0。\n- 这是 commit_creds 路线（12-10）的“后半程”——12-10 讲了怎么提权，本题讲提权后怎么安全回来，合起来才是完整的内核提权链。",
+      "explanation": "12-10 考了 commit_creds 的提权原理（改当前进程 cred），12-14 考了 KASLR 泄露（定位内核函数地址），12-13 考了 SMEP/SMAP（封死 ret2usr），但“提权后如何安全返回用户态”这一关键后半程还没在 7 天内单独展开。补上它：核心认知是“内核态提权后不能直接 ret，必须 swapgs + iretq 完整还原用户态上下文”，否则即使 cred 改对了也回不到用户态用上权限。训练的是内核利用链的完整性——很多初学者搞定 commit_creds 调用就以为完事，结果崩在返回阶段，根源是没构造正确的 iret 帧。本题也衔接 12-13 的 SMEP：SMEP 封死的是“内核态执行用户态代码”，而 iretq 是 CPU 正规的权限级切换途径（不受 SMEP 阻挡，因为 iretq 是合法的跨级返回指令），所以现代内核题的提权路线走 commit_creds + swapgs + iretq，而不是老内核的 ret2usr。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "ROP链构造",
+      "question": "SROP（Sigreturn Oriented Programming）是一种“只要有 syscall gadget 和控制栈内容的能力，就能一次设置所有寄存器并跳转”的技术，适用于 gadget 极度匮乏（连 pop rdi/rsi/rdx 都没有）或想在一条链里完成复杂寄存器布置的场景。请系统说明 SROP 的原理：sigreturn 系统调用做什么、sigcontext 帧是什么、payload 怎么构造（rax 设为多少、syscall 后从哪里取帧）、帧里的 rip/rsp 等字段设成什么、如何 getshell 或读 flag？它与 ret2syscall（12-13）如何选型？给出关键思路。",
+      "answer": "SROP 原理：\nLinux 的 sigreturn 系统调用（x86-64 系统调用号为 15）是内核从信号处理返回时用来“恢复进程上下文”的：它从用户栈上读取一个 sigcontext 结构体（约 248 字节，记录所有通用寄存器 + 段寄存器 + RIP/RSP/RFLAGS 等），把这些值装载进 CPU 寄存器，然后从帧里的 RIP 继续执行。正常情况下 sigreturn 由内核在信号处理结束时自动调用，帧由内核布置。SROP 反过来利用：攻击者自己在栈上伪造一个 sigcontext 帧，然后手动触发 sigreturn（把 rax 设为 15 执行 syscall），内核就会按攻击者伪造的帧恢复所有寄存器——于是攻击者用一次 syscall 就能任意设置所有寄存器 + 控制 RIP，相当于一个“万能 gadget”。\n\npayload 构造：\n1. 前提：能控制栈内容（栈溢出布置帧）+ 有 pop rax; ret（或等价设 rax 的 gadget）+ syscall; ret（或 syscall 指令）gadget。不需要其他 pop 寄存器 gadget。\n2. 控制流先跳到 pop rax; ret，设 rax = 15（sigreturn 号）→ ret 跳到 syscall 指令。\n3. syscall 触发 sigreturn → 内核从当前 rsp 指向处读取 sigcontext 帧 → 按帧恢复寄存器 → 跳到帧里的 RIP。\n4. 所以栈上、syscall 指令之后（即 rsp 指向处）必须提前布置好伪造的 sigcontext 帧：帧里的 RIP 设为想执行的目标地址（如 libc 里的 system，或 syscall; ret 再来一次做 ORW，或一段 shellcode），RSP 设为一个合法可写的栈地址，RAX/RDI/RSI/RDX 设为目标调用需要的参数。\n5. pwntools 提供 SigreturnFrame() 自动生成帧：\n     frame = SigreturnFrame()\n     frame.rax = 59          # execve 系统调用号\n     frame.rdi = binsh       # /bin/sh 地址\n     frame.rsi = 0\n     frame.rdx = 0\n     frame.rip = syscall_ret # 跳到 syscall 执行 execve\n     frame.rsp = 合法栈地址\n   把 bytes(frame) 拼在 syscall 之后的栈上即可。\n\ngetshell / 读 flag 的两种用法：\n- 直接 execve：帧里 RIP = syscall; ret 地址，RAX=59、RDI=/bin/sh、RSI=0、RDX=0 → sigreturn 恢复后直接 syscall 执行 execve(\"/bin/sh\", 0, 0) 拿 shell。前提：知道 syscall; ret 地址（泄露 libc 后在 libc 里找，或程序 .text 里有）和 /bin/sh 地址（libc 里有）。\n- ORW 读 flag：seccomp 禁 execve 时，分三次 sigreturn：第一次帧里 RAX=2/open、RDI=/flag、RSI=0 → 打开；第二次 RAX=0/read 读 flag 到缓冲区；第三次 RAX=1/write 把缓冲区写到 stdout。每次 sigreturn 都能完整设寄存器，适合 seccomp 下的多步 ORW。\n- 注意栈对齐：跳到 syscall 前也要满足 64 位 16 字节栈对齐（12-11 考过）。\n\n与 ret2syscall 选型（12-13）：\n- ret2syscall：需要为每个参数寄存器找对应的 pop xxx; ret gadget（pop rdi、pop rsi、pop rdx、pop rax 各一个），链较长但直观、易逐段调试。适用于 gadget 齐全的场景。\n- SROP：只要 pop rax + syscall 两个 gadget + 能在栈放约 248 字节帧，就能一次设所有寄存器。适用于：① gadget 极度匮乏（没有 pop rdi/rsi/rdx）——退而求其次用 SROP；② 需要一次布置多个寄存器 + 跳转（比一长串 pop gadget 紧凑）。\n- 缺点：SROP 需要较大栈空间放帧（~248 字节），帧布局依赖内核版本/架构（pwntools 的 SigreturnFrame 处理了，但要确认 arch 一致）；调试不如 ret2syscall 直观（一次恢复所有寄存器，中间状态不好逐一看）。\n- 经验法则：先看程序里有没有 pop rdi/rsi/rdx —— 有就用 ret2syscall（简单直观）；没有就找 pop rax + syscall 走 SROP。两者都需要泄露地址（定位 syscall 和 /bin/sh），都受栈对齐约束。\n\n关键要点：\n- SROP 的核心是“sigreturn(15) 从栈上的 sigcontext 帧恢复所有寄存器”，攻击者伪造帧 → 一次 syscall 任意设寄存器 + 跳 RIP。\n- 只需 pop rax + syscall 两个 gadget，是 gadget 匮乏时的兜底方案。\n- 帧用 pwntools SigreturnFrame() 生成，按需设置 RIP/RSP/RAX/RDI/RSI/RDX 等字段。\n- 与 ret2syscall 是同目标（直接调系统调用）的两种实现：gadget 多用 ret2syscall，gadget 少用 SROP。",
+      "explanation": "最近 7 天 ROP 考了 ret2syscall(12-13，选型对比里提到 SROP 但没展开)、one_gadget(12-14)、栈迁移(12-14)、栈对齐(12-11)、ret2csu(12-10)，SROP 这条“gadget 匮乏兜底”路线还没在 7 天内系统展开（12-08 考过原理，已超窗口）。本题补上完整构造：核心是理解 sigreturn(15) 会从栈上的 sigcontext 帧恢复全部寄存器，攻击者伪造帧就能一次设所有寄存器 + 控制 RIP。训练的是 gadget 选型的兜底意识——当程序里连 pop rdi 都没有时，第一反应找 pop rax + syscall 走 SROP，而不是放弃。它也衔接 12-13（ret2syscall vs SROP 选型，那题只一句话带过）和 12-11（栈对齐，SROP 跳 syscall 前也要对齐）——本题把 SROP 从“被提及”变成“会构造”。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "IO_FILE",
+      "question": "FSOP（File Stream Oriented Programming）是篡改/伪造 _IO_FILE 结构、借 libc 内部对 FILE 链表的遍历调用 getshell 的技术。12-11 考了 House of Apple 2（篡改 _IO_wfile_jumps 附近 vtable 的具体变体），本题请从更基础的层面说明 FSOP 的通用原理：_IO_FILE_plus 结构里关键字段（vtable 指针、flags、链指针）、vtable 合法性校验查什么、House of Orange 的通用思路（如何把伪造 FILE 挂进 _IO_list_all 并触发）、触发的常见方式。给出关键思路。",
+      "answer": "FSOP 的核心思想：\nlibc 用 _IO_FILE 链表管理所有打开的文件流（FILE*），链表头是全局变量 _IO_list_all。当程序触发 abort（或正常 exit 时的 _IO_cleanup / _IO_flush_all），libc 遍历这条链表，对每个 FILE 调用其 vtable 里的 __overflow / _IO_finish 等函数。若攻击者能控制链表上某个 _IO_FILE 的内容（尤其是它的 vtable 指针），就能让 libc 在遍历调用时执行攻击者指定的函数——这就是 FSOP：借 libc 的“文件流清理”流程触发任意调用。\n\n_IO_FILE_plus 结构关键字段（64 位，偏移以常见 libc 为准，不同版本略有差异）：\n- 0x00  flags：控制流走哪个分支（如 _IO_CURRENTLY_PUTTING 等位，决定 _IO_file_overflow 的行为）。\n- 0x08 ~ 0x18  _IO_read_ptr / _IO_read_end / _IO_read_base：读指针区。\n- 0x20 ~ 0x30  _IO_write_base / _IO_write_ptr / _IO_write_end：写指针区（12-10 考过改 write_base 做泄露）。\n- 0x38 / 0x40  _IO_buf_base / _IO_buf_end：缓冲区。\n- 偏移约 0x68  _chain：指向下一个 FILE，构成链表（_IO_list_all → 第一个 FILE → _chain → ...）。\n- _IO_FILE_plus 比 _IO_FILE 多一个 vtable 指针（在结构体末尾，偏移约 0xd8 附近，版本相关）：指向该 FILE 的虚函数表，__overflow 等函数指针就在表里。攻击者可控的核心是 vtable 指针、flags 和命令字符串的位置。\n\nvtable 合法性校验：\nglibc 2.24+ 为防 FSOP，加了 vtable 校验：FILE 的 vtable 指针必须落在合法区域（在 _IO_file_jumps 附近一个范围内的内存），指向任意位置会触发 abort。这就是为什么不能直接把 vtable 指向自己写的伪造表。House of Apple 系列（12-11 考的 HOA2）就是利用“合法 vtable 区域内某个偏移恰好是可利用函数”来绕过：HOA2 用 _IO_wfile_jumps + 0xa0 作为伪造 vtable 基址，使触发时调用的 __overflow 槽恰好落在 _IO_wfile_overflow（合法区域内），既过校验又拿到目标函数。所以现代 FSOP 都要找一个合法 vtable 区域内的偏移作为基址，而不是随便指向 bss。\n\nHouse of Orange 的通用思路：\nHouse of Orange 是 FSOP 的经典实现，特点是不需要程序有 free 功能，靠堆的扩展行为触发：\n1. 泄露 libc 基址（定位 _IO_list_all、_IO_file_jumps、system 等）——通常靠 unsorted bin 泄露（填满 tcache 后 free 进 unsorted bin，读 fd/bk，12-11 考过）。\n2. 利用堆溢出/任意写，在堆上（或 top chunk 附近）伪造一个 _IO_FILE_plus：\n   - vtable 指针指向合法区域（让 __overflow 槽指向 system 或目标函数；老版本可直接指向 _IO_str_jumps 附近）；\n   - flags 布置为合适值使走 _IO_file_overflow 分支；\n   - 在对应字段放命令字符串（如 \"/bin/sh\" 或 \"sh\"）。\n3. 关键触发：篡改 top chunk 的 size 字段（使其不合法或变小），当程序 malloc 一个比 top chunk 剩余还大的块时，glibc 认为堆空间不足，走 sysmalloc 失败路径，过程中会触发 _IO_flush_all（遍历 _IO_list_all 调各 FILE 的 __overflow）——从而调用伪造 FILE 的 vtable 函数。\n4. 把伪造 FILE 挂进 _IO_list_all 链表（改 _IO_list_all 指向伪造 FILE，或让伪造 FILE 的 _chain 接进去），确保遍历能走到它。\n5. 触发 flush/abort → libc 遍历链表 → 调伪造 vtable 的 __overflow → getshell。\n\n触发的常见方式（FSOP 的触发点）：\n- 故意制造 double free / 非法 free 触发 glibc 检测 abort（12-10 考过 double free 会 abort）。\n- malloc 一个超大块失败触发 abort。\n- 程序自然 exit（_IO_cleanup 遍历链表）——若能控制 exit 时机。\n- 触发 assert 失败、写非法地址段错误等。\n- House of Orange 特有：篡改 top chunk size 让 malloc 走 sysmalloc 失败路径触发 _IO_flush_all。\n\n关键要点：\n- FSOP 的本质是“控制 _IO_list_all 链表上某个 FILE 的 vtable，借 abort/exit/flush 时的遍历调用 getshell”。\n- 现代 glibc 有 vtable 合法性校验，必须用合法 vtable 区域内的偏移（HOA2 是当前主流解法，12-11 考过其细节）。\n- House of Orange 是 FSOP 的一种实现，特点是靠 top chunk 篡改 + malloc 失败触发，不需要 free 功能。\n- FSOP 是 2.34+ 移除 __malloc_hook/__free_hook、且 Full RELRO 封死 GOT 后的通用 getshell 终点（12-11 考过终点选型，FSOP 是首选兜底）。\n- 前提都是先泄露 libc 基址（定位 _IO_list_all、合法 vtable、system），所以 FSOP 通常是堆题“泄露 → 任意写 → FSOP”链的最后一环。",
+      "explanation": "12-11 考了 House of Apple 2 的具体构造（_IO_wfile_jumps+0xa0、echo 前缀、13 字节限制），12-10 考了篡改 stdout 做泄露（改 write_base 读内存），但 FSOP 的通用原理（_IO_FILE_plus 结构、vtable 校验、House of Orange 怎么挂链表触发）还没在 7 天内系统展开。本题补上基础层：先理解 FSOP“借遍历 _IO_list_all 调 vtable”的本质，再理解 vtable 校验为什么逼出 House of Apple 变体，最后 House of Orange 作为经典实现。训练的是 FSOP 的底层认知——理解了“触发点是链表遍历 + vtable 调用”和“vtable 校验限制了基址选择”，才能理解 HOA2（12-11）为什么要选 _IO_wfile_jumps+0xa0，而不是死记偏移。它也衔接 12-11（终点选型：2.34+ 后 FSOP 是通用兜底终点）——本题回答“FSOP 为什么能 getshell”，12-11 回答“选了 FSOP 后 HOA2 具体怎么构造”，合起来覆盖现代堆题终点的完整认知。"
+    }
+  ]
+}
