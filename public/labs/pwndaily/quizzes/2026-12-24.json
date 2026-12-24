@@ -1,0 +1,142 @@
+{
+  "date": "2026-12-24",
+  "title": "Pwn 每日一练 · Day 030",
+  "topics": [
+    "保护机制",
+    "pwntools",
+    "GDB调试",
+    "IDA逆向",
+    "libc地址泄露",
+    "堆利用",
+    "ROP链构造",
+    "shellcode",
+    "GOT/PLT",
+    "栈溢出"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "保护机制",
+      "question": "checksec 输出中 RELRO 一栏会显示 No RELRO / Partial RELRO / Full RELRO 三个等级，它直接决定了'能否篡改 GOT 表项'这条利用路线是否可行。关于 RELRO 三等级与 .got/.got.plt 可写性的关系，下列说法正确的是？",
+      "options": [
+        "No RELRO 下 .got 和 .got.plt 均可写；Partial RELRO（glibc 默认）下 .got 只读、.got.plt 可写（延迟绑定需要写 .got.plt），所以仍可篡改导入函数的 GOT 表项；Full RELRO 下 .got/.got.plt 均只读（且 .got.plt 常合并进 .got），GOT 篡改被完全封死，但仍可读取 GOT 表项泄露 libc 地址——Full RELRO 封的是写不是读",
+        "Partial RELRO 下 .got.plt 只读，无法篡改任何 GOT 表项",
+        "Full RELRO 下无法读取任何 GOT 表项，因此也不能通过读 GOT 泄露 libc 基址",
+        "RELRO 等级只影响 .got 节，不影响 .got.plt 节的可写性"
+      ],
+      "answer": 0,
+      "explanation": "A 准确，这是扫一眼 checksec 后做路线决策的关键依据。三张表的可写性：① No RELRO：.got 和 .got.plt 都可写（几乎不设防，改 GOT 随便改）；② Partial RELRO（gcc 默认）：.got 被设为只读（GLOB_DAT 全局符号加载即绑定，不需要再写），但 .got.plt 仍可写——因为延迟绑定（lazy binding，12-14 考过流程）要求 dl_runtime_resolve 能把解析出的真实地址写回 .got.plt，所以 .got.plt 不能封死，这就留下了'篡改导入函数 GOT'的口子（12-17 改 atoi@got→system 正是利用 Partial RELRO 下 .got.plt 可写）；③ Full RELRO：加载时强制 BIND_NOW 立即解析全部符号，之后把 .got 和 .got.plt 都设为只读（.got.plt 常合并进 .got），GOT 篡改彻底封死。关键易错点：Full RELRO 封的是'写'不是'读'——GOT 表项仍可读，所以 Full RELRO 下仍能通过读某个已绑定函数的 GOT 泄露 libc 基址（12-22 考过泄露对象选型），只是不能再改 GOT 劫持函数，得换栈溢出 ret2libc / 堆 FSOP 等路线。确认 RELRO 实际效果可用 readelf -l 看 GNU_RELRO 段范围 + 看是否有 BIND_NOW 标志（与 q9 的 PLT/GOT 结构查看配合）。B 错：Partial 下 .got.plt 可写；C 错：Full 下可读不可写；D 错：两者都受影响。最近 7 天保护机制考了 PIE/ASLR（12-17）、Canary（12-23），RELRO 这条'决定能否改 GOT'的基础保护还没在窗口内单独出题（12-10 考过等级判定，已超窗口），本题补上并聚焦'等级→可写性→路线决策'这条实用链路。"
+    },
+    {
+      "id": "q2",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "pwntools 提供了分级日志函数，让 exp 输出清晰、便于调试：输出绿色 [+] 前缀的成功信息用 ______；输出蓝色 [*] 前缀的提示信息用 ______；输出黄色 [!] 前缀的警告信息用 ______；输出红色 [-] 前缀的错误信息并终止程序（抛出异常退出）用 ______。调试收发问题时，设置 context.log_level = '______' 可打印每次 send/recv 的原始字节，极有用。（依次填函数/属性值）",
+      "answer": [
+        "log.success;log.info;log.warning;log.error;debug",
+        "log.success，log.info，log.warning，log.error，debug"
+      ],
+      "explanation": "这四个是 pwntools 写 exp 时最高频的日志函数，让输出一眼能分清阶段和成败。log.success('libc base: %#x' % libc_base) 打印绿色 [+] 成功信息，常用于泄露到地址、getshell 成功时确认；log.info('stage 1: leak') 打印蓝色 [*] 提示，标记当前执行到哪个阶段；log.warning 打印黄色 [!] 警告，用于非致命异常（如某次 recv 超时但不影响主流程）；log.error 打印红色 [-] 并抛出 PwnlibException 终止 exp，用于致命错误（如泄露失败、算不出基址，继续跑也没意义）。context.log_level='debug' 会把每次 send/recv 的原始字节、程序的 stdout/stderr 全部打印出来——调试'发没发对、收没收到、有没有多发换行'时开它，问题一目了然，调通后改回 'info' 避免刷屏。与 12-23 的 p64/u64 配合：泄露阶段用 log.success 打印解析出的地址，一眼核对是否符合地址判类（12-11 考过 0x7f/0x55/0x7ff）；与 12-14 的 send 系列配合：开 debug 看每次 send 的实际字节，定位是不是 sendline 多发了 \\n 导致解析错位。最近 7 天 pwntools 考了 cyclic（12-17）、gdb.debug/attach（12-22）、p64/p32/u64/u32/flat（12-23），但日志函数这条让 exp 输出可读的基础操作还没在窗口内单独出过题，本题补上。"
+    },
+    {
+      "id": "q3",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "常规 GDB 只能向前执行，当程序崩在某个点、想回溯'刚才是谁改了这个值 / 走了哪条分支才到这里'时，需要反向调试。开启执行记录用 ______（缩写 target rec，会记录状态变化供反向回放）；之后可反向单步：______（反向执行上一条源码行，不进入函数）、______（反向执行上一条源码行，会进入函数）、______（反向执行上一条汇编指令）、______（反向连续执行到上一个断点）。GDB 内置反向执行性能开销大，更高效的录放调试工具是 ______，先记录一次完整执行再反复回放，是反向调试的首选。（依次填命令/工具名）",
+      "answer": [
+        "target record-full;reverse-next;reverse-step;reverse-stepi;reverse-continue;rr",
+        "target record-full，reverse-next，reverse-step，reverse-stepi，reverse-continue，rr"
+      ],
+      "explanation": "反向调试解决的是'崩溃后想知道怎么走到这一步'的回溯需求——正向单步只能从前往后走，崩了再重来很麻烦，反向能从崩溃点往回倒。target record-full 开启执行记录（GDB 记录每条指令的状态变化，开销大，适合短程序或关键代码段；record full 是较新的模式，老版本用 target record）。反向单步命令与正向一一对应（12-14 考过正向 n/s/ni/si）：reverse-next（rn）反向源码行不进函数、reverse-step（rs）进函数、reverse-stepi（rsi）反向单条汇编指令、reverse-continue（rc）反向跑到上一个断点。典型用法：① 用 watch 给某内存地址下写观察点，程序在该值被改时停下，然后 reverse-continue / reverse-stepi 回溯'是谁写的'——定位是哪个 gadget 或哪段代码改了关键值；② 崩在某个错误地址，reverse-stepi 一步步往回倒，看 RIP 是从哪条 ret 跳过来的、上一个 gadget 是什么。rr（Mozilla 出的录放调试器）比 GDB 内置反向执行高效得多：先 rr record ./pwn 记录一次完整执行（含所有系统调用结果），再 rr replay 反复回放、下断、反向执行，性能接近原生调试，是复杂多阶段 exploit 回溯的首选工具（尤其堆题想回溯 chunk 被谁改时）。与 12-11 的断点管理（正向停在哪）、12-14 的单步（正向怎么走）配合：反向调试是它们的回溯补充。最近 7 天 GDB 考了 set args（12-17）、i r/p/set/call（12-22）、vmmap（12-23），但反向调试这条回溯技能还没在窗口内单独出过题（12-06 考过，已超窗口），本题补上。"
+    },
+    {
+      "id": "q4",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "拿到一个未知 CTF 二进制，静态逆向的'起手流程'决定了分析效率——先快速定位 main 和 backdoor，再深入读漏洞函数。关于 IDA 逆向的起手操作，下列说法错误的是？",
+      "options": [
+        "先在函数列表（Ctrl+F3 或 Functions 窗口）里找 main：可从程序入口 _start 顺藤摸瓜（_start 会调用 __libc_start_main 并把 main 地址作为参数传入），或用搜索功能搜符号名；找到 main 后按 F5 看伪代码梳理主流程，再按 Tab 切回汇编看栈帧和危险函数调用",
+        "用字符串窗口 Shift+F12 列出二进制中所有可见字符串，优先关注 '/bin/sh'、'cat flag'、菜单提示等敏感串；把光标放到敏感串上按 X 看交叉引用，跳到引用它的函数，往往能直接定位 backdoor 或关键逻辑",
+        "若一个函数在函数列表里 xrefs 计数为 0（没有任何位置调用它），它一定是无用的死代码，可以直接忽略，不需要花时间分析",
+        "用 IDA 的导航（G 键跳地址、Esc/Bksp 后退）配合标注（N 重命名变量/函数、; 加注释），逐步把反汇编读成人话，重点定位 gets/strcpy/sprintf/read 等危险函数的调用点"
+      ],
+      "answer": 2,
+      "explanation": "C 错：xrefs 为 0 的孤立函数恰恰可能是出题人埋的 backdoor（12-13 讲过 xrefs to 为空是 backdoor 的典型特征——出题人写了 getshell 函数却没接进主流程），不但不能忽略，反而要优先进去看它干什么，很可能就是 ret2win 的目标（12-22 考过 ret2win，发现孤立 backdoor 后直接覆盖返回地址跳过去）。A 正确：找 main 是逆向第一步，_start → __libc_start_main → main 是动态链接程序的标准启动路径；F5 反编译成伪代码读逻辑快，Tab 切回汇编看精确栈偏移、指令级 gadget、机器码。B 正确：Shift+F12 字符串窗口 + X 交叉引用是找 backdoor/关键逻辑的高效路径——搜 '/bin/sh' 或 'flag' 串，X 看谁引用了它，常能直接跳到后门函数或读 flag 的代码。D 正确：导航（G/Esc）+ 标注（N/;）是把反汇编读顺的基本操作流，重点盯危险函数调用点（gets/strcpy 不限长度、sprintf 格式化溢出、read 长度可控等）。本题把 12-13（xrefs 双向语义）、12-17（N/;/Tab 标注）、12-22（发现 backdoor 后 ret2win）的零散操作串成'拿到二进制先干什么'的起手流程，训练先快速扫一遍找 main 和 backdoor 的习惯，而不是一上来就逐函数硬读。最近 7 天 IDA 考了标注（12-17）和 C/D/A/U 纠正识别（12-22），但'逆向起手流程'还没系统考过，本题补上。"
+    },
+    {
+      "id": "q5",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "libc地址泄露",
+      "question": "远程题经常不提供 libc 附件，此时泄露到一个 libc 函数地址后，无法直接用 elf.libc 取偏移，需要先确定远程 libc 的版本。关于无附件时锁定 libc 版本的方法，下列说法错误的是？",
+      "options": [
+        "可用 LibcSearcher 工具（本地数据库）或 libc-database（本地），把泄露到的函数名和地址喂进去查询候选版本；为提高准确率，应泄露 2 个以上不同函数的地址，用 add_condition 附加条件交叉验证，收敛到唯一版本",
+        "可用在线网站 libc.blukat.me 或 libc.rip，输入泄露到的函数名和地址的低 12 位（页内偏移，不随 ASLR 变化）查询匹配的 libc 版本；多函数同时查询更准",
+        "泄露多个函数地址能提高匹配准确率，因为不同 libc 版本中各函数的相对偏移不同，单函数匹配可能命中多个候选版本，多函数交叉验证可排除错误版本",
+        "只要泄露到任意一个函数地址，就能 100% 确定唯一的 libc 版本，不需要泄露多个函数，也不需要借助任何查询工具"
+      ],
+      "answer": 3,
+      "explanation": "D 错：单函数地址的低 12 位（页内偏移）在多个 libc 版本中可能相同（尤其常用函数如 puts/printf），单函数匹配常返回多个候选，无法 100% 确定唯一版本——必须泄露 2 个以上不同函数交叉验证，或用多函数查询收敛到唯一版本。A 正确：LibcSearcher 是 Python 库（本地带 libc 数据库），用法大致为 obj = LibcSearcher('puts', leak_addr) 查候选，再泄露第二个函数 obj.add_condition('read', leak_read) 缩小范围，最后用 obj.dump('system') 取偏移；libc-database 是命令行本地库，功能类似。本地库的好处是查询快、不依赖网络。B 正确：在线网站 libc.blukat.me / libc.rip 输入函数名 + 地址低 12 位（如 puts 泄露地址 0x7f1234567890，取页内偏移 0x890）查询匹配版本；libc.rip 支持同时输入多个符号查询，能更快收敛。注意取低 12 位（& 0xfff）而不是整个地址，因为 ASLR 只改页基址、页内偏移固定。C 正确：核心原理——各版本函数的相对偏移不同，单函数可能在多个版本里撞了相同的页内偏移，两个函数同时命中的版本几乎唯一，泄露 3 个基本能 100% 锁定。补充：本地有附件时优先 elf.libc 直接取偏移（最准，12-23 提过），远程无附件才走锁版本流程；锁定版本后取 system、/bin/sh、one_gadget 的偏移，后续同常规 ret2libc。与 12-22（__environ 泄露栈地址）、12-23（ret2libc 三要素：泄露→定位→传参）衔接：锁版本是'泄露到地址后、算 system 地址前'的中间步骤，很多初学者泄露到地址却不知道怎么确定版本，本题补上。最近 7 天 libc 泄露考了 __environ（12-22），但'无附件锁版本'还没在窗口内单独出过题（12-10 考过，已超窗口），本题补上。"
+    },
+    {
+      "id": "q6",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "double free 是指对同一个 chunk 连续 free 两次，是堆题常见漏洞。现代 glibc（2.27+ 引入 tcache，2.29+ 加 double-free 检测）对 double free 有检测，但可以绕过。请系统说明：① glibc 检测 double free 的机制是什么（tcache 和 fastbin 各查什么）；② 经典的'三明治'绕过法（free(A)→free(B)→free(A)）为什么能绕过检测；③ 绕过后能达成什么效果、如何转化为任意写；④ 2.32+ safe-linking 下还需要什么前置条件。给出关键思路。",
+      "answer": "① 检测机制（只查链表头，不查整链）：\n- tcache（glibc 2.29+ 起）：free 一个 chunk 进 tcache 时，tcache_put 会检查该 tcache 大小类链表的头节点是否就是当前要 free 的 chunk——若链表头 == 当前 chunk，判定为 double free，直接 abort。具体实现是比较 tcache 链表中第一个节点的地址（存在 e->key 或直接比较 next 指针）。\n- fastbin：free 进 fastbin 时同样检查 fastbin 链表头是否就是当前 chunk，是则报错 'double free or corruption'。\n- 检测的本质：只看'链表头是不是当前要 free 的 chunk'，并不遍历整条链表检查是否已存在——所以只要 free 时链表头不是它，就能再次 free 成功。\n\n② 三明治绕过为什么有效：\nfree(A) → A 进 tcache，链表头 = A。\nfree(B) → B 进 tcache，链表头 = B（B 的 fd 指向 A），此时头不是 A 了。\nfree(A) → 再次 free A，检查链表头（当前是 B）≠ A，检测不触发，A 再次进链表，链表头 = A，A 的 fd 指向 B，B 的 fd 指向 A → A 在链表里出现了两次（别名 aliasing）。\n关键就是在两次 free(A) 之间夹一个 free(B)，让第二次 free(A) 时链表头不再是 A，从而绕过'只查头'的检测。fastbin 同理。\n\n③ 达成的效果与转化：\nA 被分配两次后，后续 malloc 同大小：第一次 malloc 返回 A（你拿到对 A 的写权），第二次 malloc 又返回 A（同一个地址被分配了两次）。于是你有两个独立指针指向同一块内存（别名），对其中一个的 edit 会被另一个看到——这就制造了可控的 UAF 场景：\n- 可以把 A 的 fd 改成 target（safe-linking 下算重混淆，见④），下次 malloc 返回 target → 获得任意分配 → 任意写（终点同 tcache poisoning，12-14 考过四步）。\n- 也可以用两个指针互相配合泄露（一个 free 后读 fd 泄露地址，另一个保持引用）。\n本质：double free 制造了'同一 chunk 重复入链'，拿到对同一块内存的多次控制权，是 tcache poisoning 的入口手段之一（12-23 的 UAF 题里把 double free 列为 UAF 的特例，本题展开它怎么绕过检测）。\n\n④ 2.32+ safe-linking 下的前置：\n- 绕过 double free 检测本身（三明治）不受 safe-linking 影响，仍可用。\n- 但要改 fd 投毒（把 A 的 fd 改成 target）时，fd 是 safe-linking 混淆存储的：fake_fd = (A_addr >> 12) ^ target，必须先泄露 A 的自身地址 A_addr（即泄露堆地址，12-22 考过泄露方法盘点）才能算出重混淆值——所以 double free + 投毒的完整链仍需'先泄露堆地址'这道门槛。\n- 另外 tcache 中 free 时会在 chunk 用户区 +0x10 处写 key（指向 tcache_perthread_struct）参与检测；若想更彻底地无检测重复 free，可在第二次 free 前清掉这个 key，但三明治绕过通常不需要（靠夹 B 改变链表头即可）。\n\n关键要点：double free 检测只查链表头，三明治（A-B-A）靠在中间夹一个 B 改变链表头绕过；绕过后拿到 chunk 别名（同一块分配两次），进而改 fd 投毒拿任意写；2.32+ 下投毒仍需先泄露堆地址过 safe-linking。",
+      "explanation": "double free 是堆题最基础的漏洞类型之一，12-23 的 UAF 题在讲解里把 double free 列为'UAF 的特例'并一句话提了三明治绕过，但没有系统展开检测机制与绕过原理。最近 7 天堆题考了 unsorted bin attack（12-17）、泄露堆地址方法（12-22）、UAF 原语（12-23），double free 这条'制造 chunk 别名'的经典手法还没在窗口内单独出题（12-10 考过已超窗口）。本题补上：核心是理解 glibc 的检测只查链表头这一本质，所以三明治能绕过；以及 double free 的终点是制造别名→投毒→任意写，与 12-14 的 tcache poisoning 四步衔接（double free 是制造投毒入口的手段之一）。训练的能力是看到 double free 漏洞时，立刻想到'夹一个 B 绕过检测 → 拿别名 → 投毒'这条标准链，而不是卡在'为什么 free 两次会崩'上。"
+    },
+    {
+      "id": "q7",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "ROP链构造",
+      "question": "64 位程序构造 ROP 链调函数时，若程序里没有现成的 pop rdx; ret gadget，第 3 个参数 rdx 凑不出来，ret2mprotect / ret2read 等需要 3 个参数的调用就卡住。ret2csu 是利用 libc 初始化函数 __libc_csu_init 里的两段通用 gadget 凑齐 rdi/rsi/rdx 的经典技巧（几乎每个动态链接 64 位程序都有）。请说明 ret2csu 的原理：哪两段 gadget、各装载什么寄存器、payload 怎么排、关键约束（rbx/rbp 关系、call [r12] 的间接调用）、以及它的局限。给出关键思路与 payload 框架。",
+      "answer": "ret2csu 的核心：__libc_csu_init 是动态链接器自动链接进程序的初始化函数，其中包含两段可复用的通用 gadget，利用它们能在没有 pop rdx; ret 的情况下凑齐三个参数寄存器。\n\n两段 gadget（地址在程序 .text 内，PIE 关时固定，PIE 开时加基址；用 ROPgadget 搜 'pop rbx' 或直接反汇编 __libc_csu_init 定位）：\n- gadget1（csu 前部，通称 pop 段）：pop rbx; pop rbp; pop r12; pop r13; pop r14; pop r15; ret —— 一次性从栈上弹出 6 个值到 rbx/rbp/r12/r13/r14/r15。\n- gadget2（csu 后部，通称 mov/call 段）：mov rdx, r15; mov rsi, r14; mov edi, r13d; call [r12 + rbx*8] —— 把 r15→rdx、r14→rsi、r13d→edi（第 1 参数低 32 位），然后间接调用 r12 指向的函数指针表的第 rbx 项。\n\npayload 排布（调用 func(arg1, arg2, arg3)，让 r12 指向 func@got，即一个存了 func 真实地址的位置）：\n  padding\n  + p64(gadget1)          # 进入 pop 段\n  + p64(0)                # rbx = 0\n  + p64(1)                # rbp = 1（必须等于 rbx+1，见下方约束）\n  + p64(func_got)         # r12 指向 func@got（call [r12+rbx*8] = call [func_got] = 调 func）\n  + p64(arg1)             # r13 → edi（第 1 参数）\n  + p64(arg2)             # r14 → rsi（第 2 参数）\n  + p64(arg3)             # r15 → rdx（第 3 参数）\n  + p64(gadget2)          # mov rdx,r15; mov rsi,r14; mov edi,r13d; call [r12]\n  + p64(0)*7              # 平衡栈：gadget2 的 call 返回后，后续指令会 add rsp,8 再 pop 5 个寄存器，需补 7 个 8 字节（具体数量由 gadget2 末尾决定，GDB 实测）\n  + p64(后续链 / main)     # call 返回到这里继续\n\n关键约束：\n1. rbp 必须 == rbx + 1：gadget2 中 call 之后有一段循环逻辑（cmp rbx, rbp; jne 继续调用），要让它只调用一次就跳出，设 rbx=0、rbp=1。若设错会循环调用多次或崩。\n2. r12 必须指向一个'函数指针'（call [r12+rbx*8] 是间接调用，读 r12 处的值当目标地址）：通常填 func@got（该 GOT 表项存了 func 绑定后的真实地址），call 就会调到 func。若目标函数没导入/没绑定，要先泄露绑定，或让 r12 指向一个已知存了函数地址的位置（如 .fini_array、或已泄露的 one_gadget 地址处）。\n3. 栈平衡：gadget2 末尾通常是 add rsp, 8; pop rbx; pop rbp; pop r12; pop r13; pop r14; pop r15; ret（共弹 6 个 + add 8 = 7 个 8 字节），所以 call 返回后要在栈上补 7 个填充值再放后续返回地址，否则栈错乱。这个数量必须用 GDB 跟一遍确认（不同 libc 版本的 csu gadget 末尾略有差异）。\n\n局限：\n- r13 → edi 只传低 32 位（edi 是 rdi 的低 32 位）：若第 1 参数是 64 位地址（如 /bin/sh 地址 0x7f... 高 32 位非 0），edi 装不下，ret2csu 不适合传第 1 参数。所以 ret2csu 最常用来凑第 3 参数 rdx（r15→rdx 是完整 64 位），第 1 参数 rdi 另找 pop rdi; ret 装。\n- 需要 r12 指向有效函数指针（间接调用），不如直接 pop rdx 直观。\n- 链较长、栈平衡要实测，调试成本比有现成 pop rdx 时高。\n\n选型：程序有 pop rdx; ret → 直接用（简单）；没有 → 用 ret2csu 凑 rdx。ret2mprotect 的 rdx=7（PROT_READ|WRITE|EXEC）、ret2read 的 rdx=长度 常靠它（12-22 考过 ret2mprotect，提过 rdx 常需 ret2csu）。32 位无此问题（参数全在栈）。\n\n关键要点：ret2csu 是'缺 pop rdx 时的兜底'，用 csu 的 pop 段装 6 寄存器、mov/call 段把 r15/r14/r13 搬到 rdx/rsi/rdi 并间接调用；约束是 rbp=rbx+1、r12 指向函数指针、栈平衡要实测；主要用来凑 rdx，rdi 若为 64 位地址需另找 pop rdi。",
+      "explanation": "ret2csu 是 64 位 ROP 凑参数的经典兜底技巧，12-22 的 ret2mprotect 题提过'rdx 常需 ret2csu 凑'，12-13 的 32/64 位传参对比题提过'没有 pop rdx 就得用 ret2csu 或 SROP'，但都没展开它的具体构造。最近 7 天 ROP 考了 SROP（12-17）、ret2mprotect（12-22）、ROPgadget 工具（12-22）、栈迁移（12-23），ret2csu 还没在窗口内单独出题（12-10 考过已超窗口）。本题补上：核心是理解 csu 的两段 gadget 如何配合（pop 段装寄存器 → mov/call 段搬参数并间接调用），以及三个关键约束（rbp=rbx+1、r12 指向函数指针、栈平衡）。训练的能力是看到程序里没有 pop rdx 时不慌，立刻想到 ret2csu——这是 64 位 ROP 调 3 参数函数的必备兜底技能。它也衔接 12-22（ret2mprotect 的 rdx 凑法落地）和 12-13（64 位参数在寄存器的大局观）。"
+    },
+    {
+      "id": "q8",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "shellcode",
+      "question": "NX 关闭时，最直接的 getshell 路线是往可执行内存（栈/堆/bss）写一段 execve('/bin/sh', 0, 0) 的 shellcode 并跳过去执行。请说明 x86-64 下 execve shellcode 的构造：syscall 号、参数寄存器如何布置、'/bin/sh' 字符串怎么放进 shellcode 并取到其运行时地址（push 法 / call-pop 法，为什么不能硬编码绝对地址）、pwntools 如何生成。给出关键思路与示例。",
+      "answer": "execve 系统调用（x86-64）：rax = 59（execve 的 syscall 号），rdi = 程序路径字符串地址（'/bin/sh'），rsi = argv（0 或 NULL），rdx = envp（0），然后执行 syscall，内核即替换进程映像为 /bin/sh，拿到 shell。\n\n参数布置（寄存器装值）：\n  xor rax, rax; mov al, 59     ; rax = 59（用 mov al 避免 0x00 字节，见下）\n  ; rdi = '/bin/sh' 地址（取址见下）\n  xor rsi, rsi                 ; rsi = 0\n  xor rdx, rdx                 ; rdx = 0\n  syscall\n\n'/bin/sh' 字符串怎么放 + 怎么取地址（核心难点）：\nshellcode 通常写在栈/堆上，地址随 ASLR 变化，不能硬编码绝对地址，必须用'位置无关'的方式拿到字符串地址。两种经典取址法：\n\n① push 法（最常用，简单）：把字符串压栈，用 rsp 当地址。\n  xor rax, rax\n  push rax                     ; 先压 0x00 作字符串终止符\n  mov rax, 0x68732f6e69622f    ; '/bin/sh' 的小端编码（8 字节：/ b i n / s h + 终止由前面的 push rax 提供，实际拼接为 '/bin/sh\\0'）\n  push rax\n  mov rdi, rsp                 ; rdi 指向栈上的 '/bin/sh\\0'\n  ; 然后设 rax=59、rsi=rdx=0、syscall\n注意 '/bin/sh' 正好 8 字节可一次 push 完；若字符串更长需分多次 push（从后往前压）。push 法要求 shellcode 所在区域可写（要往栈压数据），栈默认可写满足。\n\n② call-pop 法（jmp-call-pop 经典模板，shellcode 内嵌字符串）：\n  jmp short get_string         ; 先跳到字符串处\ncall_pop:\n  pop rdi                      ; 弹出的返回地址就是字符串起始地址\n  xor rax, rax\n  mov al, 59\n  xor rsi, rsi\n  xor rdx, rdx\n  syscall\nget_string:\n  call call_pop                ; call 把'下一条指令地址'压栈 = 字符串起始地址\n  db '/bin/sh'                 ; 字符串紧跟 call 之后\n原理：call 指令会把返回地址（call 下一条指令的地址 = 字符串的起始地址）压栈，然后跳到 call_pop；pop rdi 把这个地址弹出来 → rdi 就指向了字符串。利用 call 压栈的副作用获取 RIP 相对地址，完全位置无关，不依赖绝对地址。这是早期 shellcode 的标准写法（尤其在不能用栈的场景）。\n\n为什么不能硬编码绝对地址：shellcode 的运行时地址（栈/堆）随 ASLR 每次变化，写死一个固定地址在远程大概率失效；用 push+mov rsp 或 call-pop 取相对地址，shellcode 放哪都能正确找到自己的字符串，即位置无关代码（PIC）。\n\npwntools 生成（省事，避免手写机器码出错）：\n  context(arch='amd64', os='linux')\n  shellcode = asm(shellcraft.amd64.linux.sh())      # 生成 execve('/bin/sh',0,0) 的 shellcode\n  # 或指定命令：shellcraft.amd64.linux.execve('/bin/sh', 0, 0)\n  # 若 seccomp 禁 execve，用 shellcraft.amd64.linux.cat('/flag') 生成 ORW（12-11 考过 ORW）\n\n触发执行：把 shellcode 写到可执行区域（NX 关时栈/堆可执行），让 RIP 跳过去——栈溢出覆盖返回地址为 shellcode 地址（需泄露栈地址，或程序有 jmp rsp 类 gadget）。若输入函数有坏字符限制（0x00/0x0a 等），shellcode 含这些字节会被截断，需走 12-17 的 decoder stub 编码。\n\n关键要点：execve shellcode = rax=59 + rdi='/bin/sh' + rsi=rdx=0 + syscall；字符串取址用 push+rsp 或 call-pop（位置无关，不硬编码绝对地址）；pwntools 的 shellcraft 直接生成；触发要 NX 关 + 能控制 RIP 跳到 shellcode。",
+      "explanation": "execve shellcode 是 NX 关时 getshell 的最直接路线，最近 7 天 shellcode 考了坏字符编码（12-17，decoder stub）和分段拼接（12-22，jmp rel8 粘合），但 execve shellcode 的基础构造（syscall 号布置 + 字符串取址技巧）还没在窗口内单独展开——12-11 考的是 ORW shellcode（open/read/write，seccomp 禁 execve 时用），不是 execve 本身。本题补上 execve 路线：核心是掌握两种位置无关取址法（push+rsp、call-pop），理解为什么不能硬编码地址（ASLR）。它与 12-11 的 ORW shellcode 形成互补——execve 拿交互式 shell（seccomp 放行时用），ORW 直接读 flag（seccomp 禁 execve 时用）；也衔接 12-17（写出 shellcode 后若有坏字符要编码）和 12-22（shellcode 太长要分段拼接）。训练的能力是 NX 关时第一反应能写出可用的 execve shellcode，而不是只会依赖 ret2libc。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "GOT/PLT",
+      "question": "动态链接程序调用 libc 函数时，不是直接 call 函数的真实地址，而是先 call 程序内的 PLT 桩。请从结构层面说明 PLT 与 GOT 的分工：PLT 段的内部结构（PLT[0] 公共桩与 PLT[n] 函数桩各做什么）、为什么调用导入函数直接用 elf.plt['func']（不需要泄露 libc）、而泄露 libc 基址要读 elf.got['func']（需要泄露），以及 PLT/GOT 在 ret2libc 两阶段中各自扮演什么角色。给出关键思路。",
+      "answer": "PLT 和 GOT 是动态链接的'跳板 + 地址表'组合，理解它们的分工才能明白为什么'调用用 plt、泄露读 got'。\n\nPLT（Procedure Linkage Table，程序代码段内的跳板表）结构：\n- 每个导入函数占一个桩 PLT[n]（n≥1）：\n  第一条指令：jmp *GOT[n]      ; 间接跳转到 GOT[n] 里存的地址\n  首次调用前 GOT[n] 存的是 PLT[n] 第二条指令的地址（回退地址），所以首次 jmp 会落回 PLT[n] 内部：\n  第二条指令：push 重定位索引  ; 把该函数的重定位索引号压栈\n  第三条指令：jmp PLT[0]       ; 跳到公共桩\n- PLT[0] 是公共桩（所有函数共用）：\n  push link_map              ; 压入动态链接句柄\n  jmp dl_runtime_resolve     ; 跳到动态链接器解析符号（12-14 考过完整延迟绑定流程）\n解析完成后 dl_runtime_resolve 把函数真实地址写回 GOT[n]，之后再调用时 jmp *GOT[n] 一步到位直接跳到真实函数。\n\nGOT（Global Offset Table，数据段内的地址表）：\n- .got.plt：存各导入函数（JUMP_SLOT 类重定位）的真实运行时地址，延迟绑定后填充。\n- .got：存全局符号（GLOB_DAT 类重定位），加载时即绑定（12-22 考过两者绑定时机差异）。\n\n为什么调用用 elf.plt['func']（不需泄露）：\nPLT 是程序自己代码段里的跳板，地址在程序内：PIE 关时绝对固定，PIE 开时 = 程序基址 + 固定偏移（泄露程序基址后可得，与 libc 无关）。跳到 PLT[n]，它内部的 jmp *GOT[n] 会自动通过 GOT 找到函数真实地址——调用者完全不需要知道 libc 基址，PLT 帮你做了间接跳转和（首次的）解析。所以 ret2libc 泄露阶段调 puts，直接 p64(elf.plt['puts']) 即可，不用先泄露 puts 地址。\n\n为什么泄露要读 elf.got['func']（需要泄露）：\nGOT[n] 里存的是函数的运行时真实地址 = libc_base + 该函数在 libc 中的固定偏移。读出它，减去符号偏移就得到 libc_base。而 PLT 地址是程序内地址（PIE 关时固定不变），减它得不到 libc 基址。所以泄露对象是 GOT 表项的'内容'，不是 PLT 地址——用 elf.plt['puts'] 去调用 puts，让 puts 把 elf.got['puts'] 的内容（=puts 真实地址）打印出来，再收泄露减偏移。\n\n在 ret2libc 两阶段中的角色（与 12-23 三要素呼应）：\n- 泄露阶段：ROP 链调用 elf.plt['puts']（直接用，不需泄露），参数 rdi = elf.got['puts']（读这个表项）→ puts 输出 puts 的真实地址 → 收泄露 → libc_base = leak - libc.symbols['puts']。注意选已绑定的函数（12-22 考过选型：.got 加载即绑定最稳，.got.plt 要选已调用过的，否则读到回退地址算不出基址）。\n- getshell 阶段：算出 system_addr = libc_base + libc.symbols['system']。此时已知真实地址，可直接 p64(system_addr) 跳过去（比走 PLT 更直接，避免再触发绑定/对齐问题）；参数 rdi 用 pop rdi 装 '/bin/sh' 地址（libc_base + libc.search(b'/bin/sh')）。\n\n总结分工：PLT = 调用跳板（地址在程序内，直接用，不需泄露 libc）；GOT = 真实地址表（泄露源，读内容算基址）。一句话：'plt 用来调，got 用来读'。\n\n关键要点：PLT[n] 是'jmp *GOT[n] + push索引 + jmp PLT[0]'的跳板，PLT[0] 是公共解析桩；调用导入函数用 plt（程序内地址，直接调），泄露 libc 读 got（表项内容是真实地址，减偏移得基址）；ret2libc 泄露阶段 plt 调、got 读，getshell 阶段用泄露算出的真实地址直跳。",
+      "explanation": "PLT/GOT 的结构分工是 ret2libc 的基础认知，最近 7 天 GOT/PLT 考了'改 atoi@got→system 劫持'（12-17）和'泄露对象选型 .got vs .got.plt 绑定时机'（12-22），但都默认你知道 PLT/GOT 的结构，没有从结构层面讲清'为什么调用用 plt、泄露读 got'这个初学者最常混淆的点。12-14 考了延迟绑定的完整流程（PLT[n]→PLT[0]→dl_runtime_resolve），本题补上结构层：PLT[0] 公共桩与 PLT[n] 函数桩的分工、plt 与 got 在调用/泄露中的不同角色。训练的能力是看到 elf.plt 和 elf.got 不再混淆——plt 是跳板（调函数用），got 是地址表（泄露用），并能在 ret2libc 两阶段中正确选用。它衔接 12-14（延迟绑定流程，本题讲结构）、12-22（泄露选型，本题讲为什么读 got）、12-23（ret2libc 三要素，本题是要素的结构基础）。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "栈溢出",
+      "question": "partial overwrite（部分覆写）是指溢出时只覆盖返回地址的低 1~3 个字节、不改高地址字节，从而跳到一个高位相同、低位不同的目标地址——它利用了地址低 12 位（页内偏移）不随 ASLR/PIE 变化的特性，是'无泄露也能跳转'的关键技巧。请系统说明 partial overwrite 的原理：为什么低 12 位固定、能改到什么程度（1/2/3 字节各能覆盖多大范围）、典型应用场景（跳 backdoor、改 GOT 低位、one_gadget 低位匹配）、所需前提、以及它与完整地址覆盖的选型。给出关键思路。",
+      "answer": "核心原理：ASLR / PIE 随机化的是'页基址'（地址的高位），而页内偏移（地址的低 12 位，因为页大小 4096 = 0x1000 = 2^12）是固定的——同一页内的任意两个地址，高地址字节完全相同，只有低 12 位不同。如果溢出时只能精确控制返回地址的低位（高字节保持栈上原值不变），就能只改低位跳到同页内的另一个目标，不需要泄露完整地址。\n\n为什么低 12 位固定：操作系统以页（4096 字节）为单位管理内存，ASLR 随机化时是给整个页（或页的集合）一个随机基址，页内的相对偏移不变。所以地址 = 随机页基址 + 固定页内偏移，低 12 位 = 页内偏移，每次运行都一样；高位 = 页基址，每次运行随机。\n\n能改到什么程度（由能控制的低位字节数决定）：\n- 只改低 1 字节（8 位）：目标与原地址在同一 256 字节范围内（低 8 位不同，更高位相同）。范围很小，要求目标极近。\n- 改低 2 字节（16 位）：目标与原地址在同一 64KB 范围内。ASLR 对 16 位以上才随机，低 16 位的确定性较高（但要注意不能跨过 64KB 边界，否则高一位也变了）。\n- 改低 3 字节（24 位）：可覆盖到同一页（4KB）内任意位置（低 12 位页内偏移全在这 3 字节里），也可能触及相邻页（取决于原地址）。\n- 实际场景：溢出恰好只覆盖了返回地址的低 1~2 字节（如 read 只读了 n 字节、n 刚到返回地址低位；或 strcpy 遇 0x00 截断，高字节没被覆盖、保持原栈值），或输入长度受限只能写几个字节到返回地址。\n\n典型应用场景：\n① 跳 backdoor（ret2win，12-22 考过）：backdoor 函数与 main 在同一代码段，若恰好在同一页（或高位相同），只需把返回地址低位改成 backdoor 的页内偏移 → 不泄露程序基址也能跳过去。这是无输出栈溢出题的首选救命路线（12-23 无输出题的路线 1）：没有泄露口，但只要 backdoor 与原返回地址同页，partial overwrite 就能跳。\n② 改 GOT 低位（Partial RELRO 下 .got.plt 可写）：已知 GOT 地址（PIE 关时固定），但 libc 真实地址未知；若只想把某 GOT 表项的低位改成一个 gadget 的低位，且该 gadget 与原函数地址高位碰巧相同，可不用泄露。但 libc 高位每次运行随机，'高位碰巧相同'概率低，通常不如先泄露稳——这种用法受限。\n③ one_gadget 低位匹配：已知 libc 基址高位（或 one_gadget 与某个已知地址同页），one_gadget 的低位固定，覆盖低位精确跳到 one_gadget，省去构造完整地址。\n④ ret2dlresolve 配合：部分覆写返回地址低位到 PLT 解析入口，配合伪造结构（较少见）。\n\n所需前提：\n1. 目标地址与原返回地址的高位必须相同（同页或同区域）——先逆向确认 backdoor 与溢出点返回地址是否落在同一页（看地址高位），不同页则 partial overwrite 跳不过去。\n2. 溢出能做到'只改低位、不改高位'——通常是输入长度恰好只到返回地址低位，或高字节因 0x00 截断未被覆盖（保持栈上原值）。若溢出能完整覆盖 8 字节，一般就直接用完整地址了（有泄露时）。\n3. 不需要泄露完整地址（这是 partial overwrite 的核心价值）。\n\n与完整地址覆盖的选型：\n- 有泄露口 → 完整覆盖：算出准确地址，稳定可控，优先选。\n- 无泄露口 + 目标与原地址同页 → partial overwrite：省掉泄露，是无输出题的重要路线。\n- 无泄露口 + 目标不同页 → partial overwrite 无效，得换路线（栈迁移到固定地址、ret2dlresolve、爆破等，12-23 考过无输出破局的完整盘点）。\n\n关键要点：partial overwrite 的本质是利用'地址低 12 位页内偏移固定'（ASLR 不改页内偏移），只改返回地址低位跳到同页目标，无需泄露；改 1/2/3 字节分别覆盖 256B/64KB/页内范围；前提是目标与原地址高位相同；典型用于无泄露跳 backdoor；有泄露时优先完整覆盖。",
+      "explanation": "partial overwrite 是无泄露场景下跳转的核心技巧，12-23 的'无输出栈溢出破局'题把它列为路线 1 并一句话带过，但没有展开它的原理（为什么低位固定、能改多少、前提是什么）。最近 7 天栈溢出考了 ret2win（12-22，有 backdoor 时直接跳，默认你能算出地址或同页）和无输出破局的路线盘点（12-23），partial overwrite 本身还没在窗口内系统展开。本题补上：核心是讲透'ASLR 不改页内偏移（低 12 位固定）'这个关键特性，以及如何利用它实现无泄露跳转。训练的能力是拿到无输出/无泄露题时，先逆向看目标与原地址是否同页——同页就 partial overwrite 省掉泄露，不用一上来就走复杂的 ret2dlresolve。它衔接 12-23（无输出破局，本题是其路线 1 的原理展开）和 12-22（ret2win，partial overwrite 是无泄露跳 backdoor 的具体手段）。注意准确：低 12 位固定是因为页 4096 字节，ASLR 以页为单位随机化；改 2 字节覆盖 64KB 但不能跨 64KB 边界（高一位会变），这些细节要讲对。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "堆利用",
+      "question": "off-by-null（null byte overflow / off-by-one with null）是堆题常见漏洞：向 chunk 写数据时多写了一个 0x00 字节，恰好覆盖了物理相邻下一个 chunk 的 size 字段的最低字节，清掉了 PREV_INUSE 位（P 位）。请系统说明 off-by-null 的利用原理：P 位的作用、清掉 P 位后 glibc 的合并行为如何被欺骗、如何伪造 prev_size 制造重叠 chunk（overlapping chunks）、拿到重叠后如何转化为泄露或任意写。给出关键思路。",
+      "answer": "off-by-null 的核心：利用一个溢出的 0x00 字节篡改相邻 chunk 的 size 字段，清掉 P 位让 glibc 误判前一块空闲，再配合伪造 prev_size 触发错误的向前合并，从而制造重叠 chunk。\n\n先明确 P 位与 prev_size（12-14 考过 chunk 头结构）：\n- 每个 chunk 的 size 字段（chunk 头偏移 +0x8 处）的低 3 位是标志位，其中 bit0 是 P（PREV_INUSE）位：P=1 表示'物理相邻的前一个 chunk 正在使用'（此时前一块的 prev_size 字段无效，被当前块借作用户数据）；P=0 表示'前一块空闲'（prev_size 有效，记录前一块大小，free 当前块时会尝试向前合并）。\n- prev_size 字段（chunk 头偏移 +0x0 处，8 字节）：仅当前一块的 P=0（前一块空闲）时才有效，存前一块的大小，用于 free 时定位前一块起始做合并。\n\noff-by-null 怎么篡改：\n向 chunk A 写数据时，若写入长度比 A 的用户区大 1 字节，多出来的这个字节会落到物理相邻的下一个 chunk B 的 size 字段的最低字节（即 B 的 chunk 头 +0x8 处的最低字节）。如果这个字节被写成 0x00，而 B 的 size 原值是 ...x1（P=1），就变成 ...x0（P=0）——P 位被清掉。注意 0x00 同时可能影响 size 的高位（如果覆盖的是整个最低字节，size 值会变化），所以要选 A/B 的大小布局，让 off-by-one 恰好只清 P 位而不破坏 size 的有效性。\n常见触发源：strncpy(dst, src, n) 在 src 长度 ≥ n 时不补终止符、但某些写法会多写一个 \\0；或 read 多读一字节；或字符串操作补 0 越界。\n\n利用步骤（伪造 prev_size + 触发合并，制造重叠）：\n1. 布局：申请三个 chunk A、B、C（A 在低地址，B 中间，C 高地址）。B 的 size 要能被 off-by-null 改到 P 位，且伪造的合并范围可控。\n2. 向 A 写数据时触发 off-by-one null：覆盖 B 的 size 最低字节 → 清 B 的 P 位（让 glibc 以为 A 空闲）。同时，在 A 的数据区末尾（物理上就是 B 的 prev_size 字段位置，因为 prev_size 在 B 的 chunk 头起始，而 B 的 chunk 头紧接 A 之后）写入伪造的 prev_size 值——这个值设为'期望 glibc 认为的前一块大小'，让合并时往前找到一个攻击者选定的起始位置。\n3. free(B)：glibc 检查 B 的 P 位 = 0，认为前一块（A）空闲，于是读 B 的 prev_size 找到'前一块起始'（伪造的位置），执行向前合并（unlink）——把从伪造起始到 B 末尾的整块作为一个大空闲块链入 unsorted bin。\n4. 结果：产生 overlapping chunks——这个新的大空闲块覆盖了 A 和 B（甚至更多），之后再 malloc 申请时，返回的块可能与 A 或 B 重叠，于是你手里有两个指针指向重叠区域。\n\n拿到重叠后如何转化：\n- 泄露 libc：合并进 unsorted bin 的大 chunk，其 fd/bk 指向 main_arena 内部（libc 地址），通过重叠指针读出 fd/bk → 泄露 libc 基址（同 12-17 的 unsorted bin 泄露方向）。\n- 泄露堆地址：重叠区域里若有 tcache/fastbin 的 fd（safe-linking 混淆），读出来配合已知布局解混淆 → 泄露堆地址（12-22 考过）。\n- 任意写：利用重叠，一个指针改 chunk 的 fd（投毒），另一个指针配合 malloc 拿回 target → 任意分配 → 任意写 → 终点 getshell（同 12-14 的 tcache poisoning 四步，或 2.34+ 走 FSOP）。\n\n关键难点与校验：\n- off-by-null 只能写一个 0x00，能改的 size 范围很有限，需要精心计算 A/B 的大小，让溢出的那一字节恰好落在 B 的 size 最低字节、且清 P 位后 size 仍合法（满足对齐、不被 glibc 判非法）。\n- 伪造 prev_size 必须在 free(B) 之前写好：prev_size 的物理位置在 B 的 chunk 头起始（= A 用户区之后），需要 A 可写且你能控制写到那个位置（向 A 写数据时顺带覆盖）。\n- unlink 校验：现代 glibc 向前合并时会校验'前一块的 next 指针是否指回当前块'等（经典 unlink 攻击的条件），伪造的 prev_size 和 chunk 布局要满足这些校验，否则 abort。实际做题常需 GDB 跟 free 流程确认校验点。\n- 若 tcache 没填满，free(B) 可能直接进 tcache 不触发合并（tcache 不做相邻合并检查），所以要先把对应大小类的 tcache 填满（free 7 个同大小，12-11 考过），让 B 进 unsorted bin 才触发合并逻辑。\n\n与其他堆漏洞的区别：\n- double free（q6）：靠重复 free 制造别名，不需要改 chunk 头。\n- UAF（12-23）：靠 free 后仍持有指针读写。\n- off-by-null：靠'清 P 位 + 伪造 prev_size'欺骗合并逻辑制造重叠，漏洞源是'多写一个 null 字节'，不依赖 double free 或 UAF。\n\n关键要点：off-by-null 利用一个 0x00 清掉相邻 chunk 的 P 位，配合伪造 prev_size 让 free 时错误向前合并，制造重叠 chunk；重叠后可泄露（读 fd/bk 得 libc/堆地址）或任意写（改 fd 投毒）；难点在大小布局计算、prev_size 伪造位置、unlink 校验，以及需先填满 tcache 让块进 unsorted bin 触发合并。",
+      "explanation": "off-by-null 是堆题经典漏洞类型，最近 7 天堆题考了 unsorted bin attack（12-17）、泄露堆地址方法（12-22）、UAF 原语（12-23），但 off-by-null 这条'清 P 位制造重叠 chunk'的路线还没在窗口内展开（12-10 考过已超窗口）。本题补上：核心是理解 P 位的语义（前一块是否在用）和 free 时的向前合并逻辑——清 P 位 + 伪造 prev_size 就能骗 glibc 把不相关的区域合并成一个大空闲块，从而制造重叠。训练的能力是看到'多写一个 \\0 字节'的漏洞时，想到它能改 P 位、能制造重叠，而不是只当成一个无关紧要的 off-by-one。它衔接 12-14（chunk 头结构：P 位/prev_size 是本题的知识基础）、12-17（unsorted bin 泄露：重叠后进 unsorted bin 读 fd/bk 是同方向）、12-14（tcache poisoning：重叠后改 fd 投毒是终点转化）、12-11（先填满 tcache 才能进 unsorted bin 触发合并）。注意准确：P 位是 size 字段 bit0，prev_size 仅 P=0 时有效，off-by-null 要先填满 tcache 才触发合并——这些是容易讲错的细节。"
+    }
+  ]
+}
