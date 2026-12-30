@@ -1,0 +1,151 @@
+{
+  "date": "2026-12-30",
+  "title": "Pwn 每日一练 · Day 034",
+  "topics": [
+    "IDA逆向",
+    "GDB调试",
+    "保护机制",
+    "pwntools",
+    "格式化字符串",
+    "libc地址泄露",
+    "堆利用",
+    "ROP链构造",
+    "栈溢出",
+    "内核利用基础"
+  ],
+  "estimatedMinutes": 30,
+  "questions": [
+    {
+      "id": "q1",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "IDA逆向",
+      "question": "拿到一个 CTF 二进制，静态分析时常常需要先快速定位 backdoor、危险函数调用和命题人埋下的孤立函数。关于 IDA 中用字符串窗口与交叉引用（xref）定位这些目标的方法，下列说法错误的是？",
+      "options": [
+        "按 Shift+F12 打开字符串窗口（Strings window），里面列出了 IDA 识别出的所有可见字符串；在其中搜索 '/bin/sh'、'cat /flag'、'flag'、'system'、'exec' 等可疑关键词，双击某条字符串会跳转到它在数据段中的地址，再按 X 键（或右键 → Jump to xref to operand）即可查看是谁引用了这个字符串——引用点往往就是 backdoor 或调用危险函数的位置",
+        "在函数列表窗口（Functions window，Ctrl+F3 或 View→Open subviews→Functions）中，可以按调用次数（xref 数）排序，找出引用数为 0 的孤立函数；这类未被主流程调用的函数很可能是命题人埋的 backdoor（其内部通常直接 system('/bin/sh') 或读 flag），需要单独关注",
+        "交叉引用（xref）不仅能查数据被谁引用，也能查函数被谁调用：把光标放在某个函数名上按 X 键，能列出所有调用该函数的位置；反过来把光标放在函数内某条指令上，X 键给出的是该指令/该地址被哪些地方引用（如跳转目标）",
+        "IDA 本身没有字符串窗口功能，必须先用命令行 strings 工具把字符串提取出来、记下地址，再回到 IDA 里按 G 键跳转去逐个查找引用"
+      ],
+      "answer": 3,
+      "explanation": "D 错：IDA 自带字符串窗口（Shift+F12），能直接在 IDA 内浏览并跳转、查 xref，不需要先用命令行 strings 提取再回来找——命令行 strings 是 IDA 不可用时的替代。A 正确，这是找 backdoor 最高效的起手式之一：字符串窗口把所有可见字符串列出来，可疑字符串（/bin/sh、cat /flag 等）双击跳转后按 X 看谁引用它，顺藤摸瓜找到 backdoor 函数或危险调用点。很多题的 backdoor 里就有 system('/bin/sh')，字符串窗口一搜 '/bin/sh' 再 xref 就直接定位。B 正确：backdoor 的典型特征是'被命题人写进程序但主流程不调用'，所以它的 xref 数为 0（没有任何地方 call 它）——在函数列表里找零 xref 的孤立函数是挖 backdoor 的经典手法（配合字符串窗口双保险）。注意：main、_start 这类入口函数 xref 也可能很少，要区分。C 正确：xref 是双向的——光标在函数名上按 X 看'谁调用了它'；光标在某条指令/地址上按 X 看'谁跳转到/引用了这个地址'，逆向时追调用链全靠它。最近 7 天 IDA 考了起手流程（12-24：先定位 main/backdoor 再深入）、C/D/A/U 纠正识别（12-22）、确定栈溢出偏移（12-26），但'字符串窗口 + xref 定位 backdoor/孤立函数'这个逆向起手最常用的具体操作还没在窗口内单独出题，本题补上——它是 12-24'起手流程'的落地动作之一，训练拿到二进制先 Shift+F12 搜可疑串再 xref 的肌肉记忆。"
+    },
+    {
+      "id": "q2",
+      "type": "fill",
+      "difficulty": "basic",
+      "topic": "GDB调试",
+      "question": "GDB 中给被调试程序设置命令行运行参数用 ______ 命令（如 set args arg1 'arg with space'），查看当前已设置的参数用 ______；反汇编当前函数（或指定地址所在函数）用 ______ 命令（缩写 disas）；打印当前函数调用栈（调用链）用 ______ 命令（缩写 bt，加 full 还会显示各帧局部变量）。（依次填命令名）",
+      "answer": [
+        "set args;show args;disassemble;backtrace",
+        "set args，show args，disassemble，backtrace"
+      ],
+      "explanation": "这四个是 GDB 日常调试的高频命令，且都是最近 7 天窗口内没单独出过的基础操作。set args：设置程序启动时的命令行参数，下次 run 生效；支持带空格的参数用引号包裹（set args 'a b' c），也支持重定向（set args < in.txt）。很多题目主程序从 argv 取输入或 flag 路径，调试时必须先设好参数否则行为不对。show args：查看当前设置的参数，确认有没有设对。disassemble（disas）：不带参数反汇编当前函数（rip 所在函数），带地址参数反汇编该地址所在函数（如 disas 0x401234），加 /m 能混合源码和汇编、/r 显示机器码——逆向某段逻辑时敲一下 disas 看全貌比 ni 一步步走高效。backtrace（bt）：打印调用栈，从当前帧到 main 依次列出各函数及地址，bt 2 只看前 2 帧，bt full 额外显示每帧的局部变量；程序崩在某个库函数里时，bt 一看就知道是从哪条调用链过来的，定位问题极快。配合 12-22 的 i r（看寄存器）、12-23 的 vmmap（看内存映射）、12-29 的条件断点+commands（自动化）：调试时的标准动作就是'崩了先 bt 看调用链 → i r 看寄存器 → vmmap 看段权限'，三者结合快速定位。注意 set args 只影响下次 run，程序已运行后改参数不影响当前进程；要附加已运行的进程用 attach pid（12-22 gdb.debug 是启动新进程，attach 是附加已有进程，两者不同）。最近 7 天 GDB 考了寄存器命令（12-22）、vmmap（12-23）、反向调试（12-24）、观察点 watch（12-25）、pwndbg 堆命令（12-26）、条件断点+commands（12-29），但'设运行参数 / 反汇编 / 调用栈'这组最基础的日常命令还没在窗口内出题，本题补上。"
+    },
+    {
+      "id": "q3",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "保护机制",
+      "question": "_FORTIFY_SOURCE 是 gcc/glibc 提供的一类源码级保护，CTF 题目中偶尔会开启，会影响一部分栈溢出和格式化字符串的利用。关于 _FORTIFY_SOURCE，下列说法正确的是？",
+      "options": [
+        "用 gcc -D_FORTIFY_SOURCE=2（或 =1）编译且源码包含对应头文件时，glibc 会把 memcpy/strcpy/sprintf/printf 等函数替换为带长度校验的 __*_chk 版本（如 __memcpy_chk、__sprintf_chk），在运行时检查'拷贝/写入长度是否超过目标缓冲区大小'，从而阻止一部分越界写；checksec 不显示 FORTIFY 状态，需在 IDA 中看是否调用了 __stack_chk_fail 之外的 __*_chk 符号，或看编译参数；它不能封死所有漏洞——只对编译器能推断出目标缓冲区大小的场景生效，若缓冲区大小在编译期不可知（如动态分配）则不会被替换检查",
+        "FORTIFY 开启后所有栈溢出都会被完全阻止，程序无法再被栈溢出利用",
+        "FORTIFY 就是 Canary 的另一个名字，两者是同一种保护机制",
+        "checksec 输出中能直接看到 FORTIFY 一栏的开启状态"
+      ],
+      "answer": 0,
+      "explanation": "A 准确，这是 checksec 四项（NX/Canary/PIE/RELRO）之外容易被忽略的第五类编译保护，CTF 中遇到时不能漏看。原理：_FORTIFY_SOURCE 是源码级的'已知目标大小的字符串/内存操作长度校验'——编译时 glibc 头文件里的宏会把 strcpy/strncpy/memcpy/sprintf/snprintf/printf 等替换成 __*_chk 版本，这些版本额外接收一个'目标缓冲区大小'参数（编译器在能推断大小时自动填入，如栈上 char buf[32] 就填 32），运行时若写入长度超过缓冲区大小就调用 __chk_fail 终止程序，从而拦住一部分栈溢出和格式化字符串（如 %s 写穿栈）。=1 只在编译期做轻量检查，=2 运行期检查更严格（默认常用 =2）。判断方式：checksec 不显示 FORTIFY（它只看 NX/Canary/PIE/RELRO），要在 IDA 里看导入符号或函数调用里有没有 __memcpy_chk/__sprintf_chk 这类 __*_chk 符号，有就是开了；也可以看二进制的注释/编译参数。对利用的影响：① 开了 FORTIFY 的栈溢出，若用的是被 chk 替换的函数且目标缓冲区大小编译期可知，溢出会被拦（__chk_fail）；但很多题的溢出走 read/recv 等不被 chk 覆盖的函数，或目标大小编译期不可知，FORTIFY 就拦不住。② 格式化字符串的 %n 在某些 FORTIFY 配置下会被限制（只读段里的格式串不能用 %n 写），需要把格式串放到可写栈上。B 错：FORTIFY 不是万能，只覆盖特定函数且依赖编译期可知大小，read 类溢出、堆溢出、格式化字符串等很多路线不受影响；C 错：FORTIFY 与 Canary 完全不同——Canary 是栈上放金丝雀值校验覆盖，FORTIFY 是替换函数做长度校验，原理和作用点都不同，可同时开启；D 错：checksec 不显示 FORTIFY。最近 7 天保护机制考了 Canary（12-23）、RELRO（12-24）、NX（12-25）、ASLR+PIE（12-26）、checksec 综合决策（12-29），但 _FORTIFY_SOURCE 这项 checksec 之外的编译保护还没在窗口内出题，本题补上——训练看保护时不只盯 checksec 四项，还要留意 IDA 里有没有 __*_chk 符号。"
+    },
+    {
+      "id": "q4",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "pwntools",
+      "question": "pwntools 脚本开头通常要先设置 context（目标架构、位数、日志级别、终端等），它会全局影响后续很多函数的行为。关于 context 的作用，下列说法错误的是？",
+      "options": [
+        "context.arch 设置目标架构（如 'amd64'/'i386'/'arm'），它决定 cyclic 生成模式串的宽度（64 位 8 字节一组、32 位 4 字节一组）、p64/p32 的打包长度、asm() 汇编使用的指令集；如果不设，默认是 i386，写 64 位 exp 时 cyclic 找偏移会算错",
+        "context.bits 设置位数（64/32），context.log_level='debug' 会把所有 send/recv 的原始数据都打印出来便于调试验证收发是否正确，context.terminal 指定 gdb.debug 弹出调试终端的方式（如 context.terminal=['tmux','splitw','-h'] 或 Windows 下的 context.terminal=['cmd.exe','/c','start']）",
+        "context 只需在脚本开头用 context.update(arch='amd64', bits=64, log_level='info') 设一次，之后所有函数自动沿用；即便完全不设 context，写 64 位 exp 也不会出任何问题，因为 pwntools 会自动从二进制推断架构",
+        "远程与本地切换时不需要改 context，改的是用 process('./pwn') 还是 remote('ip', port)；架构/位数这类与目标二进制相关的设置在 context 里，与连接方式无关"
+      ],
+      "answer": 2,
+      "explanation": "C 错：pwntools 不会自动从二进制推断架构（除非你先 ELF() 加载并手动把 elf.arch 赋给 context），默认 context.arch 是 'i386'、context.bits 是 32。写 64 位 exp 时若不设 context，cyclic 会按 4 字节生成模式串，cyclic_find 算出来的偏移是错的；p64 倒是默认按 8 字节打包（与 context 无关，p64 固定 8 字节），但 asm()、shellcraft、cyclic 等都依赖 context.arch。所以脚本开头必须 context.update(arch='amd64', bits=64)，这是写 exp 的第一行习惯。A 正确：context.arch 是最关键的设置，影响 cyclic 宽度（64 位 cyclic 每 8 字节一个唯一模式，32 位每 4 字节，位数不对模式串就错位、cyclic_find 报错或算错）、asm 汇编指令集（asm('mov rax, 0') 在 arch='amd64' 下汇编，arch='i386' 下会报错因为没有 rax）、shellcraft 模板选择。B 正确：context.log_level='debug' 时 pwntools 会把每次 send 的内容和 recv 的内容以十六进制+可打印字符形式打印，调试时确认'发出去的对不对、收回来的是什么'极其有用，写正式 exp 时改回 'info' 减少噪音；context.terminal 在 Linux 下常配 tmux 分屏，Windows 下用默认（gdb.debug 会弹新窗口），配错了 gdb.debug 弹不出来。D 正确：context 管的是目标二进制属性（架构/位数/字节序），与本地/远程无关——本地 process 和远程 remote 共用同一套 context，只改连接对象。与 12-26 的 ELF 对象属性配合：设好 context 后，ELF('./pwn') 加载，elf.plt/got 取地址，p64 打包，cyclic 定位——context 是这一切的前提。最近 7 天 pwntools 考了 gdb.debug/attach（12-22）、p64/u64/flat（12-23）、log 函数（12-24）、recv 系列（12-25）、ELF 对象属性（12-26），但 context 设置这个'脚本第一行'还没在窗口内出题，本题补上——很多初学者 cyclic 算错偏移就是因为没设 context。"
+    },
+    {
+      "id": "q5",
+      "type": "choice",
+      "difficulty": "basic",
+      "topic": "格式化字符串",
+      "question": "格式化字符串漏洞利用的第一步是确定 '%N$p' 与栈上数据的对应关系（偏移），这样才能精确泄露或写入目标槽位。关于 64 位程序中这个偏移的确定，下列说法正确的是？",
+      "options": [
+        "64 位 System V 约定前 6 个整型/指针参数通过 rdi/rsi/rdx/rcx/r8/r9 寄存器传递，格式化字符串本身是第 1 个参数在 rdi，因此 %1$p 对应 rsi、%2$p 对应 rdx……%5$p 对应 r9，第 6 个说明符（%6$p）起才开始对应栈上的数据；这与 32 位（所有参数都在栈上，%1$p 就是栈上第一个值）完全不同，所以 64 位下偏移必须实测，不能套用 32 位经验——实测方法是发一串 '%p.%p.%p...' 观察输出，或在 GDB 中计算格式化字符串地址与 rsp 的距离（每 8 字节一个槽位）",
+        "64 位和 32 位格式化字符串的 %N$p 偏移完全一样，可以直接通用",
+        "64 位下格式化字符串的所有参数都在栈上，寄存器不参与传参，所以 %1$p 就是栈上第一个值",
+        "64 位下 %N$p 的偏移是固定的（%6$p 永远是格式化字符串自身的地址），不需要实测"
+      ],
+      "answer": 0,
+      "explanation": "A 准确，这是从 32 位转 64 位做格式化字符串题时最容易踩的坑——参数布局变了，偏移完全不能照搬。原理：64 位 System V 前 6 个整型参数走寄存器（rdi/rsi/rdx/rcx/r8/r9）。调用 printf(fmt, ...) 时，fmt 是第 1 参在 rdi；printf 内部按说明符依次取参：第 1 个说明符 %1$p 取第 2 参（rsi），%2$p 取第 3 参（rdx）……%5$p 取第 6 参（r9），到第 6 个说明符 %6$p 时寄存器用完了，开始从栈上取（第 7 参起在栈）。所以 64 位下 %1$p~%5$p 是寄存器值，%6$p 起才是栈。而 32 位 cdecl 全部参数走栈，%1$p 就是栈上第一个值（fmt 之后的第一个栈槽）——两者偏移差了 5 个位置，照搬必错。实测方法：① 发 '%p.'*30 之类，把输出按 '.' 分割，对照你在栈上布置的已知值（比如 padding 里的 0x41414141...）找到它出现在第几个说明符，那个 N 就是格式化字符串起始（或你布置的已知值）的偏移；② GDB 下断在 printf，p $rdi 是 fmt 地址，p $rsp 看栈顶，两者差除以 8 就是 fmt 在栈上是第几个槽，再加寄存器占用的调整数得到对应 %N$p。注意：12-23 考过 %n 写说明符和泄露说明符、12-29 考过用格式化字符串泄露 Canary，但都默认你已经知道偏移；本题聚焦'64 位下偏移怎么定、为什么和 32 位不同'，是格式化字符串利用的第一步前置。B/C 把 64 位说成和 32 位一样或全在栈上，错；D 错：偏移不是固定的，取决于 printf 调用时栈的实际布局（fmt 离 rsp 多远、寄存器里 residual 是什么），必须每题实测——同一程序不同调用点偏移都可能不同。最近 7 天格式化字符串考了 %n/%p 说明符与完整 getshell 流程（12-23），但'64 位寄存器传参导致偏移需实测'这个入门第一步还没在窗口内单独出题，本题补上。"
+    },
+    {
+      "id": "q6",
+      "type": "choice",
+      "difficulty": "medium",
+      "topic": "libc地址泄露",
+      "question": "泄露 libc 基址时，常用 puts 或 write 去读 GOT 表项并输出，但两者对输出的处理不同，会影响接收到的泄露值是否完整。关于 puts 泄露与 write 泄露的截断问题，下列说法错误的是？",
+      "options": [
+        "puts 是字符串输出函数，遇到 0x00 字节就停止输出；GOT 表项存的是 libc 函数的运行时地址（小端存储），如果这个地址的某一字节恰好是 0x00（libc 地址高位常含 0x00），puts 会在该字节处截断，导致接收到的地址少了后面的高位字节，必须在接收端手动补 0：leak = u64(io.recvline().strip().ljust(8, b'\\x00'))",
+        "write(1, got_addr, 8) 是按指定字节数输出，不遇 0x00 截断，能完整输出 8 字节地址，接收端直接 u64(io.recv(8)) 即可，不需要补 0；但 write 需要 3 个参数（rdi=1、rsi=地址、rdx=8），64 位下要凑 pop rdx（程序里没有时用 ret2csu，12-24 考过），构造比 puts 麻烦",
+        "puts 和 write 泄露 GOT 地址时都不会截断，接收端直接 u64(recv()) 就能拿到完整的 8 字节地址，不需要任何补 0 处理",
+        "算出基址后应验证：libc 基址的低 12 位（页内偏移）必须为 0（因为 libc 按页映射），即 hex(base) 末尾应为 0x...000；若不是 0，说明泄露值截断没补对、或偏移减错了"
+      ],
+      "answer": 2,
+      "explanation": "C 错：puts 会截断（遇 0x00 停），只有 write 不截断——这是泄露时最经典的坑，初学者经常直接 u64(recv) 拿到一个被截断的短地址，减完偏移算出来的基址末尾不是 0x000，还以为是 libc 版本不对。A 正确：puts 输出到 0x00 终止。64 位 libc 地址形如 0x7f1234567890，小端存储为 \\x90\\x78\\x56\\x34\\x12\\x7f\\x00\\x00（高两字节是 0x00）——puts 输出前 6 个非零字节后遇到第 7 字节 0x00 就停，只输出 6 字节，接收端拿到的是 6 字节数据，u64 需要 8 字节，用 ljust(8, b'\\x00') 在末尾补两个 0 还原成完整地址。注意补 0 的方向：puts 是'输出到 0 停止'，被截断的是地址的高位（高地址端），小端下高位在字节流的末尾，所以补在末尾（ljust 右补 0）是对的。B 正确：write 按 rdx 指定的字节数输出，不关心内容是否有 0x00，所以能完整输出 8 字节；代价是参数多——64 位调 write 要 pop rdi(1) + pop rsi(addr) + pop rdx(8)，rdx 常缺 gadget 要 ret2csu（12-24）；puts 只需 pop rdi(addr) 一个参数，链更短。选型：有 pop rdx（或泄露函数本身需要的参数少）时 write 更干净；否则优先 puts，接收时记得补 0。D 正确：这是验证基址是否正确的快速方法——libc 基址一定是页对齐的（低 12 位为 0），算出后 hex(base) 看末尾，不是 0x000 就是泄露/补 0/偏移减错了。与 12-25 的'地址最高字节判类'配合：泄露到的地址最高字节是 0x7f（64 位 libc 特征），确认是 libc 地址再算基址。pwntools 接收细节（12-25 考过 recv 系列）：puts 泄露用 recvline（puts 会补换行），write 泄露用 recv(8)（精确收 8 字节）。最近 7 天 libc 泄露考了 __environ 泄露栈（12-22）、ret2libc 三要素（12-23）、远程锁版本（12-24）、地址判类（12-25）、Canary 泄露（12-29），但'puts 截断 vs write 不截断、补 0 处理'这个实操坑还没在窗口内单独出题，本题补上——很多人死在基址算不对其实就是补 0 没补对。"
+    },
+    {
+      "id": "q7",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "堆利用",
+      "question": "unsorted bin attack 是利用 unsorted bin 摘链（unlink）时的指针写回特性，把一个 libc 地址写到任意目标地址的攻击技术。请说明：unsorted bin attack 的原理（哪个操作把什么写回了哪里）、它达成的是'任意写'还是'半任意写'（写的值是否可控）、典型用途（泄露 / 配合 FSOP 等）、以及现代 glibc 对它加了什么限制。给出关键思路。",
+      "answer": "unsorted bin attack 的核心：利用 free chunk 从 unsorted bin 摘下时，glibc 会把该 chunk 的 bk 指针所指位置的 fd 字段写回 unsorted bin 链表头地址——如果攻击者控制了 bk，就能把一个 libc 地址写到任意目标地址。\n\n原理（以 64 位 glibc 为例）：\nunsorted bin 是双向链表，链表头是 main_arena 里的 unsorted_chunks(av)（即 &main_arena.bins[0]，位于 libc 数据段，是一个 libc 地址）。当 malloc 命中 unsorted bin 或整理 unsorted bin 时，某个 victim chunk 会被从链表摘下，glibc 执行类似：\n  bck = victim->bk;\n  unsorted_chunks(av)->bk = bck;\n  bck->fd = unsorted_chunks(av);\n最后一句 bck->fd = unsorted_chunks(av) 就是关键——它把 unsorted bin 链表头（一个 libc 地址）写到 bck+0x10（fd 字段偏移）处。如果攻击者让 victim->bk = target - 0x10（即伪造 bk 指向 target 附近），那么执行后 target 处就被写入了 unsorted_chunks(av) 这个 libc 地址。\n\n它达成的是'半任意写'：\n- 写的'地址'是任意的（攻击者控制 bk → 控制写到哪）。\n- 但写的'值'不可控——写进去的永远是 unsorted_chunks(av)（main_arena 中 unsorted bin 头的地址，一个固定的 libc 地址），不是任意值。\n所以它是'往任意地址写一个 libc 指针'，区别于 tcache poisoning 的'往任意地址写任意值'（真正的任意写）。\n\n典型用途：\n1. 泄露 libc：把这个 libc 地址写到一个'下次会被输出'的位置（如某个全局指针、或 stdout 结构的某个字段），程序下次输出时就带出 libc 地址 → 泄露基址。12-23 考的 UAF 读 unsorted bin 的 fd/bk 是'读'方向泄露；unsorted bin attack 是'写'方向——把指针写出去再借输出泄露，两者方向相反。\n2. 配合 FSOP（House of Orange 经典）：把 _IO_list_all 改成 unsorted bin 头地址附近，伪造 FILE 结构借 abort/exit 遍历 _IO_list_all 触发 vtable 函数 getshell（12-26 考过 FSOP 原理，House of Orange 是 unsorted bin attack + FSOP 的组合）。\n3. 改全局变量：如改 global_max_fast 让更大的 chunk 进 fastbin，或改其他全局指针配合后续攻击。\n\n现代 glibc 的限制：\n- glibc 2.29 起对 unsorted bin 的摘链加了完整性校验：unlink 时检查 victim->bk->fd == victim（即 bk 的反向指针要指回 victim 才认为 victim 真的在链表里）。攻击者单纯伪造 bk 指向 target、但 target+0x10 处没有指回 victim，校验失败直接 abort。\n- 所以朴素的 unsorted bin attack（随便改 bk）在 2.29+ 失效；现代利用需要配合 safe-linking 泄露堆地址、精确布局让伪造的 chunk 满足双向链表一致性，或使用更新的变体（如 House of Apple 系列结合 vtable 偏移）。\n- 但'摘链时把链表头写回 bk->fd'这个特性本身仍在，是理解 large bin attack（12-25 考过）、unlink（今日 q11）等'指针写回类'攻击的基础——它们都利用了 glibc 链表操作时'写回指针'的副作用。\n\n关键要点：unsorted bin attack 借 unsorted bin 摘链，把一个 libc 地址（unsorted bin 头）写到攻击者指定的任意地址，是'半任意写'（地址可控、值固定为 libc 指针）；用于泄露或配合 FSOP；2.29+ 加了 bk->fd==victim 的链表完整性校验，朴素写法失效需布局绕过。",
+      "explanation": "最近 7 天堆题考了 tcache poisoning（12-22）、UAF（12-23）、double free（12-24）、off-by-null（12-24）、tcache 机制（12-25）、House of Spirit（12-25）、large bin attack（12-25）、一般堆溢出（12-26）、任意写终点选型（12-26）、堆风水（12-29），但 unsorted bin attack 这条'借 unsorted bin 摘链写回 libc 指针'的经典技术还没在窗口内出题——12-23 考了读 unsorted bin 的 fd/bk 泄露（读方向），本题补上写方向。核心要区分清楚：unsorted bin attack 是'半任意写'（写一个固定 libc 地址到任意位置），不是 tcache poisoning 那样的真任意写；它的价值在于泄露和配合 FSOP（House of Orange）。训练的能力是看到'需要把一个 libc 指针写到某个位置'时想到 unsorted bin attack，并知道 2.29+ 有链表校验要绕过。它衔接 12-25（large bin attack 也是指针写回类，原理相通）、12-26（FSOP/House of Orange 是 unsorted bin attack 的应用）、今日 q11（unlink 也是摘链写回，本系列题的第三个指针写回技术）。注意准确：写的值是 unsorted bin 头（libc 地址）不可控；2.29 加的是 bk->fd==victim 校验，不要说成 safe-linking（safe-linking 是 2.32 对 fd 的混淆，不同机制）。"
+    },
+    {
+      "id": "q8",
+      "type": "qa",
+      "difficulty": "medium",
+      "topic": "ROP链构造",
+      "question": "泄露 libc 基址后，one_gadget 是最省事的 getshell 手段（12-26 考过原理与约束），但候选列出的约束条件（如 rax==NULL、r12==NULL && r13==NULL、栈对齐等）常常在当前 ROP 链执行完那一刻不满足，导致跳到 one_gadget 就崩。请说明：如何定位是哪个约束不满足、以及调整 ROP 链让约束成立的几种思路（换候选、清零寄存器、栈对齐、退回 system）。给出关键思路。",
+      "answer": "核心：one_gadget 的约束是'执行到 one_gadget 起点那一瞬间'的寄存器/栈状态，这个状态由你 ROP 链最后执行的几个 gadget 决定——所以可以通过在链尾增删 pop/ret gadget 来塑造这个状态，让它恰好满足某个候选的约束。\n\n定位哪个约束不满足（本地调试）：\n- 在 one_gadget 入口下断：b *(libc_base + one_gadget_offset)，运行到断下。\n- i r 看约束寄存器：对照候选列出的约束（如 rax==NULL），检查 rax/r12/r13 等是否为 0。\n- p/x $rsp 看栈对齐：64 位调用前要求 rsp%16==8，不对则崩在 movaps（12-25 考过）。\n- 也可直接 c 让它崩，看崩在哪条指令（movaps 是对齐问题，call [rax] 是 rax 非法等）反推。\n\n调整思路：\n1. 换候选：一个 libc 通常有 2~4 个 one_gadget 候选，约束各不相同。先逐个试——换一个当前 ROP 链执行后恰好满足的候选，最简单。本地能成的候选（环境与远程一致时）远程大概率也能成。\n2. 清零寄存器（约束要求某寄存器为 NULL 时）：\n   - 若程序有 pop rax; ret gadget，在 one_gadget 前加 [pop_rax][0] 把 rax 清零；同理 pop r12; ret 清 r12、pop r13; ret 清 r13。\n   - 若缺对应 pop 寄存器 gadget，用 ret2csu（12-24 考过）：__libc_csu_init 的两个 gadget 能一次性把 rbx/rbp/r12/r13/r14/r15 全设为 0（pop 这几个寄存器后 leave），正好满足多个 NULL 约束。\n   - 注意：清零用的 pop gadget 本身执行后 rsp 会上移，要计算好对栈对齐的影响。\n3. 栈对齐（崩在 movaps 时）：\n   - 在 one_gadget 正前方插一个'纯 ret gadget'（程序里某个 0xc3 字节的地址，单字节 ret），让 rsp 再下移 8 字节，把 rsp%16 从 0 调成 8（或反之）。ret 对齐 gadget 必须紧贴 one_gadget 之前（12-25 考过位置要求）。\n   - 也可通过增删链中其他 gadget 的数量（每个 pop 8 字节、ret 8 字节）调整整体对齐。\n4. 利用调用路径残留：有些 one_gadget 依赖 libc 函数执行后的寄存器残留值——可以在跳 one_gadget 前先调用某个 libc 函数（如 puts），利用其返回后的寄存器状态满足约束（puts 返回输出长度，rax 不一定是 0，要看具体候选要求）。这需要对候选约束和函数返回状态都清楚，较 hacky。\n5. 退回 system('/bin/sh')：若所有候选约束都满足不了（或程序里缺 gadget 没法调整），退回构造标准 ROP 链：[pop_rdi][binsh_addr][ret 对齐][system]。不依赖 one_gadget 约束，只要有 pop rdi 和 /bin/sh 地址就行——稳但链稍长。\n\n关键要点：约束是 one_gadget 入口时刻的瞬时状态，由 ROP 链尾塑造；先本地断在入口 i r + p rsp 定位问题，再'换候选 → 清寄存器 → 补栈对齐 → 退回 system'依次尝试；one_gadget 是首选因为简洁，但不是必须，满足不了就退回 system ROP。",
+      "explanation": "12-26 考了 one_gadget 的原理与'必须满足约束'的概念，但没展开'约束不满足时怎么调'这个实操问题——很多初学者泄露到 libc、跳了 one_gadget 就崩，却不知道是约束问题、也不知道怎么调。本题补上调整方法。核心是理解约束是'入口瞬时状态'、可被链尾 gadget 塑造，以及五种调整手段的优先级。它衔接 12-26（one_gadget 基础，本题是其落地排障）、12-24（ret2csu 清寄存器是调整手段之一）、12-25（栈对齐补 ret 是调整手段之一）、12-23（退回 system 是 ret2libc 标准路线）。训练的能力是 one_gadget 崩了不慌，按'定位→换候选→清零→对齐→退回'的顺序排障，而不是卡死。注意准确：ret 对齐 gadget 要紧贴 one_gadget 前；清零用的 pop 会影响栈对齐需一并考虑；退回 system 是兜底不是失败——这几个是易错点。"
+    },
+    {
+      "id": "q9",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "栈溢出",
+      "question": "BROP（Blind Return Oriented Programming，盲 ROP）针对一种极端场景：只有一个远程服务，没有二进制、没有源码，程序是 fork 模型（每次连接 fork 子进程，崩溃后服务不挂、可重试），存在栈溢出但没有任何输出。唯一可用的反馈是'连接是否断开/程序是否崩溃'。请说明 BROP 的核心思路：如何用'崩/不崩'这个二元反馈逐字节爆破出栈偏移和 stop gadget、如何用 stop gadget 做探针爆破出需要的 ROP gadget、最终如何 getshell。给出关键思路。",
+      "answer": "BROP 的核心：没有输出 → 唯一的信息源是'程序崩溃与否'（连接断开=崩，保持=没崩）。利用 fork 模型下崩溃可无限重试的特点，把'崩/不崩'当作侧信道，逐字节推断出栈布局和 gadget 地址，最终凑齐 ROP 链 getshell。它不需要任何二进制或泄露，纯靠侧信道爆破。\n\n阶段 1：爆破栈溢出偏移（确定 padding 长度）\n- 发不同长度的 padding（如 'A'*N），观察连接是否保持。\n- N 较小时没覆盖返回地址，程序正常返回，连接保持（不崩）。\n- N 增大到刚好覆盖返回地址时，返回地址被改成 'AAAA...'（非法地址），程序崩溃，连接断开。\n- 找到'刚好不崩的最大 N'，N+1 附近就是返回地址起始位置（偏移）。原理：Canary 若存在会先触发 __stack_chk_fail（也是崩，需区分；BROP 假设或先爆破 Canary），这里先确定覆盖返回地址的临界点。\n\n阶段 2：爆破 stop gadget（稳定基点）\n- stop gadget 是一个'跳过去程序不崩溃、保持运行（或阻塞）'的地址，作为后续爆破的稳定锚点——因为后续每一步都需要'程序跑完不崩'才算成功。\n- 方法：从返回地址的最低字节开始逐字节爆破。每次只覆盖返回地址的一个字节（从低到高），高地址字节保持原值或不覆盖。试 0x00~0xff：若某字节值让程序不崩（连接保持），说明这个地址跳到了一段能正常执行（或阻塞）的代码，记下这个字节；然后固定它，爆破下一个更高字节。\n- ASLR 只随机化页基址，页内偏移（低 12 位）不变——但因为没有二进制不知道合法偏移，靠'崩/不崩'反馈把低 12 位（甚至更多，靠逐字节试）试出来。最终得到一个 stop gadget 地址（通常是某个 read@plt 或一个无限循环/阻塞点，跳过去程序挂起不断开）。\n\n阶段 3：用 stop gadget 做探针，爆破其他需要的 gadget\n- 有了 stop gadget 作为锚点，用'BROP 探针'技术：构造 payload = [padding][candidate_addr][stop_gadget]。若 candidate_addr 是一个有效 gadget 且执行完会 ret（如 pop rdi; ret），则它执行后 ret 到 stop_gadget，程序不崩；若 candidate_addr 非法或不是 ret 类 gadget，执行时崩或跑飞，连接断开。\n- 靠这个反馈逐字节爆破出 pop rdi; ret、pop rsi; ret、pop rdx; ret、syscall; ret、以及 puts/write 的 PLT 地址等需要的 gadget。\n- 具体技巧：利用'gadget 执行后若正常 ret 则链继续到 stop gadget 不崩'这个连锁反馈，逐个地址试。虽然慢（每字节最多 256 次），但 fork 模型下可无限重试。\n\n阶段 4：构造 getshell\n- 凑齐 gadget 后，有两条路：\n  ① 先爆破出 write@plt（或 puts），用它做一次输出拿到 libc 泄露 → 一旦有了输出就脱离盲打，转入常规 ret2libc（12-23 考过）拿 system。这是最实用的：BROP 用来'撬开第一个输出口'，之后就光明正大了。\n  ② 纯盲打凑 execve：爆破出 pop rdi/rsi/rdx + syscall，再把 '/bin/sh' 写到已知地址（用爆破出的 read 原语写进 .bss，地址靠逐字节试或泄露），构造 execve('/bin/sh',0,0)。难度大，一般走 ①。\n\n关键前提与定位：\n- 前提：fork 模型（崩溃不挂服务、可重试）+ 有栈溢出 + 有耐心。若不是 fork 模型（崩一次服务就死），BROP 无法重试，不成立。\n- 现代 CTF 很少给纯 BROP 环境（一般会给二进制或至少有泄露），但 BROP 训练的是'无任何信息时用侧信道挖'的思维——理解它能加深对'为什么泄露口如此重要'的认识。\n- 与 12-23 的'无输出栈溢出破局'区别：12-23 是有二进制、无输出，靠 backdoor/partial overwrite/栈迁移/ret2dlresolve；BROP 是更极端的无二进制、无输出、可重试，靠侧信道爆破。两者是无输出场景下不同信息条件的对应路线。\n\n关键要点：BROP 用'崩/不崩'二元反馈做侧信道，fork 模型下逐字节爆破——先定偏移，再爆破 stop gadget 做锚点，再探针爆破所需 gadget，最后撬开输出口转常规路线或纯盲打 execve；核心是把没有输出的劣势用可重试的侧信道补回来。",
+      "explanation": "最近 7 天栈溢出考了 ret2win（12-22）、无输出破局（12-23，有二进制）、partial overwrite（12-24）、ret2reg（12-25）、ret2syscall（12-29），但都假设'有二进制、有或没有输出'。BROP 是更极端的'无二进制、无输出、fork 可重试'场景下的纯侧信道爆破技术，窗口内没出过——它代表了栈溢出利用的一个边界思路：即使什么信息都没有，只要能重试、有溢出，就能靠崩溃反馈挖。本题补这个盲区，训练的是对'信息泄露为什么重要'的深层理解，以及侧信道爆破的基本模式（逐字节 + 崩/不崩反馈）。它衔接 12-23（无输出破局，本题是其无二进制的更极端版本）、12-26（SROP/ret2dlresolve 是无泄露路线，BROP 是无二进制无泄露路线）、12-29（ret2syscall，BROP 最终也可能凑 execve 系统调用）。注意准确：BROP 依赖 fork 模型（崩溃可重试），非 fork 服务不成立；stop gadget 是后续所有爆破的锚点，必须先找到——这两个是 BROP 的核心前提。"
+    },
+    {
+      "id": "q10",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "内核利用基础",
+      "question": "KPTI（Kernel Page Table Isolation，内核页表隔离，旧称 KAISER）是内核为缓解 Meltdown 漏洞引入的保护，现代内核（≥4.15）默认开启。请说明 KPTI 的原理（用户态/内核态使用不同页表、CR3 切换）、它对内核利用的具体影响（为何与 SMEP 叠加后 ret2usr 彻底终结、为何安全返回用户态更复杂、伪造结构该放哪里），以及它与 SMEP/SMAP 的分工。给出关键思路。",
+      "answer": "KPTI 的核心：把内核的页表拆成两套，用户态运行时内核空间不在页表里，从'映射'层面隔离用户与内核——即使有 Meltdown 类的推测执行漏洞，用户态也读不到内核数据。\n\n原理：\n- 传统内核只有一套页表，用户态运行时也映射了全部内核空间（只是权限位不让访问），但 Meltdown 证明推测执行能绕过权限位偷读内核数据。\n- KPTI 拆成两套页表：① 用户态页表（只映射用户空间 + 一小段内核 trampoline 跳板，用于系统调用/中断的进入与退出）；② 内核态页表（映射全部内核空间）。\n- 进程在用户态时 CR3 指向用户态页表（内核空间不可见）；进入内核态（syscall/中断）时，通过 trampoline 代码切换 CR3 到内核态页表；退出内核态时切回用户态页表。CR3 切换有性能开销（TLB 刷新），这是 KPTI 的代价。\n\n对内核利用的影响：\n1. ret2usr 彻底终结（与 SMEP 叠加）：\n   - ret2usr 是让内核态控制流跳到用户态放的 shellcode 执行。SMEP（12-25 考过）从'执行权限'封死：内核态不能执行用户态页（即使映射了）。\n   - KPTI 从'映射'封死：用户态运行时内核页表里根本没有用户空间的完整映射（只有 trampoline 那一小段），内核态即使想跳用户态地址也缺页。\n   - 两者结合，ret2usr 完全不可行——现代内核利用必须纯 krop：所有 gadget 在内核 .text、所有伪造结构（cred/IO_FILE/vtable）在内核栈或内核堆。\n2. 安全返回用户态更复杂：\n   - 提权后要从内核态回用户态继续执行。KPTI 下不能自己随便 iretq——必须走内核提供的 trampoline 返回路径，正确完成 swapgs + CR3 切回用户页表 + iretq（12-29 考过 swapgs+iretq，KPTI 下还要加 CR3 切换）。\n   - 通常利用内核里现成的 swapgs_restore_regs_and_return_to_usermode 这类 gadget/路径来正确返回，否则页表不对会崩溃。\n   - 这也是为什么 modprobe_path 终点（12-22 考过）在现代内核题更受欢迎——它不需要安全返回用户态（触发 modprobe 后脚本以 root 跑完，利用进程可直接退出），避开了 KPTI 下复杂的返回路径。\n3. 伪造结构的位置：\n   - SMEP 封死执行用户页、SMAP 封死访问用户页、KPTI 让内核态看不到用户空间——三重隔离下，攻击者伪造的 cred 结构、_IO_FILE、vtable 等必须放在内核栈（溢出直接写内核栈）或内核堆（SLUB，靠内核堆漏洞布置），不能放用户态。\n\n与 SMEP/SMAP 的分工：\n- SMEP（Supervisor Mode Execution Protection）：管'执行'——内核态不能执行用户态页的代码。封 ret2usr 的执行。\n- SMAP（Supervisor Mode Access Prevention）：管'访问'——内核态不能读写用户态页的数据（除非显式开启）。封内核直接操作用户数据。\n- KPTI：管'映射'——用户态运行时内核空间不在页表里，防推测执行（Meltdown）偷读。从根上让用户态看不到内核。\n- 三者叠加构成现代内核的用户/内核强隔离，ret2usr 时代彻底结束，纯 krop 是唯一可行路线（12-25、12-29 均基于此）。\n\n利用意义：\n- 做题时内核版本 ≥ 4.15 默认有 KPTI（可通过 cat /proc/cpuinfo 或 dmesg 确认，也可看是否有 KAISER/KPTI 相关启动参数）。\n- 提权路线必须纯 krop，且要么正确处理 KPTI 下的返回用户态（走 swapgs_restore... 路径），要么选不需要返回用户态的终点（modprobe_path，12-22）。\n- 伪造结构只能放内核栈/内核堆，不能依赖用户态缓冲区。\n\n关键要点：KPTI 拆分用户/内核页表，从映射层隔离；与 SMEP（执行）+ SMAP（访问）叠加彻底终结 ret2usr；现代内核利用必须纯 krop，返回用户态要走 trampoline 路径处理 CR3 切换，或选 modprobe_path 等免返回终点；伪造结构只能放内核空间。",
+      "explanation": "最近 7 天内核题考了 modprobe_path 终点（12-22）、KASLR 泄露（12-23）、SMEP/SMAP（12-25）、内核堆 UAF（12-25）、内核栈溢出完整链（12-29），12-29 的链里提到了 KPTI 但没展开。KPTI 是现代内核保护三重隔离（SMEP/SMAP/KPTI）中唯一还没在窗口内单独讲解的，本题补上。核心是建立'现代内核用户/内核隔离 = SMEP 执行 + SMAP 访问 + KPTI 映射'的完整认知，理解为什么 ret2usr 彻底终结、为什么纯 krop 是唯一路线、为什么返回用户态和伪造结构的位置都受 KPTI 约束。它衔接 12-25（SMEP/SMAP，KPTI 与之分工）、12-22（modprobe_path 免返回，KPTI 下更显优势）、12-29（内核栈溢出链的安全返回阶段，KPTI 让其更复杂）、12-23（KASLR，KPTI 不影响 KASLR 但共同构成现代内核攻击面）。训练的能力是看到现代内核题立刻默认'三重隔离全开 → 纯 krop + 注意返回路径/结构位置'，而不是用老的 ret2usr 思路。注意准确：KPTI 缓解的是 Meltdown（推测执行侧信道），不是直接封 ROP；它让返回用户态必须处理 CR3 切换，modprobe_path 因免返回而更简单——这两个是易错点。"
+    },
+    {
+      "id": "q11",
+      "type": "qa",
+      "difficulty": "hard",
+      "topic": "堆利用",
+      "question": "unlink 攻击是经典堆利用技术：利用 free 一个 chunk 时，glibc 若发现其物理相邻的前一块空闲，会将前一块从 bin 中摘下（unlink）与当前块合并，攻击者通过伪造 chunk 头让 unlink 把一个可控指针写到任意地址。请说明：经典 unlink 的原理与达成效果、现代 glibc（2.27+）加了哪些检测让朴素 unlink 失效、以及现代（2.34+）下 unlink 思想还有哪些变体与用途。给出关键思路。",
+      "answer": "unlink 的核心：glibc 在 free 时做前后向合并，摘下空闲块的过程中会执行'把指针写回目标地址'的操作（fd/bk 的互相赋值），攻击者伪造空闲块的 fd/bk，就能让这个写回操作写到任意地址——这是'指针写回类'攻击的鼻祖，今日 q7 的 unsorted bin attack、12-25 的 large bin attack 都是同一思想的不同链表变体。\n\n经典原理（以 64 位为例）：\n- free chunk P 时，glibc 检查 P 的 prev_inuse 位。若 P 位为 0，表示物理相邻的前一块 Q 是空闲的，触发前向合并：按 P 的 prev_size 找到 Q，调用 unlink(Q) 把 Q 从它所在的 bin（unsorted/small/large bin）摘下。\n- unlink 宏的关键操作：\n    FD = Q->fd;  BK = Q->bk;\n    FD->bk = BK;      // 把 BK 写到 FD+0x10\n    BK->fd = FD;      // 把 FD 写到 BK+0x10\n  即把 Q 的前后邻居互相连接，同时完成'FD->bk = BK'和'BK->fd = FD'两次写。\n- 攻击者的目标：控制这两次写，把某个值写到目标地址。经典做法（需要一个指向 chunk 的全局指针 ptr，常见于有 edit 功能的菜单题）：\n  - 在堆上 chunk A 的用户区里伪造一个假 chunk 头：prev_size、size（设一个非 0 值，清 P 位让 glibc 以为前一块空闲），以及 fd = &ptr - 3*8、bk = &ptr - 2*8。\n  - 为什么 fd/bk 这么设：unlink 执行 BK->fd = FD 时，BK = &ptr-2*8，BK+0x10 = &ptr，FD = &ptr-3*8，于是 ptr 被写成 &ptr-3*8——即 ptr 指向了自己伪造区域内的某个位置。\n  - 之后通过程序的 edit 功能（edit 会往 ptr 指向的位置写），攻击者就获得了对 &ptr-3*8 附近的任意写 → 进一步篡改 ptr 本身或其他目标 → 任意读写。\n- 达成效果：把一个指针（FD/BK 的值，攻击者可控为任意地址）写到任意目标地址（FD->bk / BK->fd 的位置）。本质是任意写原语（写的值和地址都可控，只要绕过检测）。\n\n现代 glibc 的检测（朴素 unlink 失效）：\n1. P 位/prev_size 一致性校验：free 时检查物理相邻前一块的 size 是否与 prev_size 对应、前一块的 inuse 位是否与 P 的 prev_inuse 一致——防止伪造 prev_size 指向一个不存在的块。\n2. unlink 双向链表完整性校验（2.27+ 强化，关键）：unlink 时检查 FD->bk == Q 且 BK->fd == Q，即要摘下的 Q 必须真的在链表中（前后邻居的反向指针都指回 Q）。攻击者伪造的 fd/bk 若不满足这个双向一致性（FD->bk 和 BK->fd 没有指回 Q），直接检测失败 abort。这一条封死了'随便伪造 fd/bk 指向 target'的朴素写法。\n3. tcache 优先：现代 free 先尝试进 tcache（不触发合并/unlink）；要触发 unlink 得先填满对应 tcache 或让 chunk 不进 tcache（如 size 超出 tcache 范围）。\n4. safe-linking（2.32+）：对 tcache/fastbin 的 fd 做地址混淆，但 unlink 主要涉及 unsorted/small/large bin（双向链表，用 bk，safe-linking 不直接覆盖 bk），影响相对小，主要障碍是第 2 条的完整性校验。\n\n现代（2.34+）下 unlink 思想的变体与用途：\n1. 满足双向一致性的受控 unlink：若能先让一个真实 chunk 进 unsorted/small bin（此时它的 fd/bk 满足双向一致，FD->bk==Q、BK->fd==Q），再篡改它的 bk（保留 fd 真实使 FD->bk==Q 仍成立），unlink 时 BK->fd = FD 的写回位置就被控制 → 仍可实现有限制的任意写。需要先泄露堆地址过 safe-linking（若涉及 tcache）并精确布局。这是现代 unlink 的可行形态。\n2. large bin attack（12-25 考过）：本质是 large bin 插入/摘链时的指针写回变体——篡改 large bin chunk 的 bk_nextsize/fd_nextsize，让 glibc 把一个堆地址写到目标 → 用于泄露堆地址或配合任意写。与 unlink 同源。\n3. unsorted bin attack（今日 q7 考过）：unsorted bin 摘链时写回 unsorted bin 头（libc 地址）到 bk->fd → 半任意写。也是 unlink 思想在 unsorted bin 的变体。\n4. House of Einherjar（已过时）：伪造 prev_size + off-by-null 清 P 位触发合并制造 overlapping，现代检测下基本失效，了解即可。\n5. 泄露：unlink 写回的指针是 bin 地址（libc/堆地址），若写到会被输出的位置可用于泄露。\n\n定位与关键要点：\n- unlink 是'借 free 合并时的摘链操作写指针'的经典思想，现代虽有完整性校验封死朴素写法，但理解它是理解 unsorted bin attack、large bin attack 等'指针写回类'攻击的基础——三者都利用 glibc 链表操作时'写回指针'的副作用，区别只在触发的链表（unlink 摘普通 bin / unsorted bin attack 摘 unsorted bin / large bin attack 操作 large bin）和绕过的检测。\n- 朴素 unlink 在 2.27+ 因 FD->bk==Q && BK->fd==Q 校验而失效；现代可行的变体必须让伪造 chunk 满足双向链表一致性（先真实进 bin 再篡改），并配合堆地址泄露与精确布局。\n- 与 tcache poisoning（12-22，真任意写）对比：unlink 系写回的值是指针（libc/堆地址），更偏向'半任意写/泄露'；tcache poisoning 能写任意值，是更强的任意写原语。",
+      "explanation": "最近 7 天堆题密集考了各种现代攻击（tcache poisoning 12-22、UAF 12-23、double free 12-24、off-by-null 12-24、tcache 机制 12-25、House of Spirit 12-25、large bin attack 12-25、一般堆溢出 12-26、任意写终点 12-26、堆风水 12-29），今日 q7 又补了 unsorted bin attack，但 unlink 这个'指针写回类攻击的鼻祖'还没在窗口内系统讲过——12-25 的 large bin attack 和今日 q7 的 unsorted bin attack 本质都是 unlink 思想在不同链表上的变体，不理解 unlink 就很难把这三者串起来。本题补上 unlink 的经典原理 + 现代检测 + 变体定位，核心是建立'指针写回类攻击'的统一认知：glibc 链表操作（摘链/插链）会把指针写回目标地址，伪造这些指针就能写任意地址，检测的演进（双向一致性校验）决定了朴素写法失效、现代需要布局绕过。它衔接今日 q7（unsorted bin attack 是 unlink 的 unsorted bin 变体）、12-25（large bin attack 是 unlink 的 large bin 变体）、12-22（tcache poisoning 是更强的真任意写，对比理解）。训练的能力是看到'需要写指针到某地址'时能想到这一类攻击，并根据版本判断朴素 unlink 是否可行、需要绕过哪些检测。注意准确：2.27+ 加的关键检测是 unlink 时 FD->bk==Q && BK->fd==Q 的双向一致性，不是 safe-linking（safe-linking 是 2.32 对 tcache/fastbin fd 的混淆）；朴素 unlink 已失效，现代变体必须满足双向一致——这两个不能混。"
+    }
+  ]
+}
